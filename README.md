@@ -4,7 +4,7 @@
 
 ---
 
-## ⬇️ Tải về & Cài đặt trực tiếp (Không cần gõ lệnh)
+## ⬇️ Tải về & Cài đặt
 
 Bấm vào nút tương ứng với hệ điều hành của bạn để tải bộ cài đặt trực tiếp từ GitHub Releases:
 
