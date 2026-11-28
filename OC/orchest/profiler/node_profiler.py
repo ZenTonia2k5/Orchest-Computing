@@ -108,8 +108,9 @@ class NodeMetrics:
 
 
 class NodeProfiler:
-    def __init__(self, node_id: Optional[str] = None, privacy_mode: bool = True):
+    def __init__(self, node_id: Optional[str] = None, privacy_mode: bool = True, advertise_ip: Optional[str] = None):
         self.privacy_mode = privacy_mode
+        self.advertise_ip = advertise_ip or os.environ.get("ORCHEST_ADVERTISE_IP", "").strip() or None
         if node_id:
             self.node_id = node_id
         else:
@@ -130,6 +131,8 @@ class NodeProfiler:
                 pass
 
     def get_ip_address(self) -> str:
+        if self.advertise_ip:
+            return self.advertise_ip
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             # Try to connect to a dummy external address (does not send data)

@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Smart Installer & Portable Launcher for Orchest Computing (macOS, Linux, GCP/Cloud VMs)
+set -euo pipefail
+
+ORCHEST_HOME="${ORCHEST_HOME:-$HOME/.orchest}"
+APP_DIR="$ORCHEST_HOME/app"
+VENV_DIR="$ORCHEST_HOME/venv"
+BIN_DIR="$HOME/.local/bin"
+REPO_URL="${ORCHEST_REPO_URL:-https://github.com/ZenTonia2k5/Orchest-Computing.git}"
+
+echo "========================================================================"
+echo "  Orchest Computing — Smart Installer (macOS / Linux / Cloud VM)"
+echo "========================================================================"
+
+mkdir -p "$ORCHEST_HOME" "$BIN_DIR"
+
+# 1. Install uv if not present
+if ! command -v uv >/dev/null 2>&1; then
+  echo "[1/4] Installing uv (fast Python & package manager)..."
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+else
+  echo "[1/4] uv found: $(command -v uv)"
+fi
+
+# 2. Fetch or update Orchest Computing source
+if [ -d "$APP_DIR/.git" ]; then
+  echo "[2/4] Updating existing Orchest source in $APP_DIR..."
+  git -C "$APP_DIR" pull --ff-only || true
+else
+  echo "[2/4] Cloning Orchest Computing into $APP_DIR..."
+  rm -rf "$APP_DIR"
+  git clone --depth 1 "$REPO_URL" "$APP_DIR"
+fi
+
+# 3. Create isolated Python 3.11/3.12 venv and install dependencies
+echo "[3/4] Setting up virtual environment at $VENV_DIR..."
+if [ ! -d "$VENV_DIR" ]; then
+  uv venv "$VENV_DIR" --python 3.12 || uv venv "$VENV_DIR"
+fi
+
+if command -v nvidia-smi >/dev/null 2>&1; then
+  echo "      NVIDIA GPU detected — installing PyTorch with CUDA support..."
+  uv pip install --python "$VENV_DIR/bin/python" torch --index-url https://download.pytorch.org/whl/cu121
+fi
+
+uv pip install --python "$VENV_DIR/bin/python" -r "$APP_DIR/OC/requirements.txt"
+
+# 4. Create convenient global launchers
+echo "[4/4] Creating launchers in $BIN_DIR..."
+
+cat > "$BIN_DIR/orchest-host" <<EOF
+#!/usr/bin/env bash
+cd "$APP_DIR/OC"
+exec "$VENV_DIR/bin/python" apps/orchest.py "\$@"
+EOF
+chmod +x "$BIN_DIR/orchest-host"
+
+cat > "$BIN_DIR/orchest-worker" <<EOF
+#!/usr/bin/env bash
+cd "$APP_DIR/OC"
+exec "$VENV_DIR/bin/python" apps/worker_node.py "\$@"
+EOF
+chmod +x "$BIN_DIR/orchest-worker"
+
+# 5. Create Desktop Application Icon
+OS_NAME="$(uname -s)"
+ICON_PNG="$ORCHEST_HOME/orchest_icon.png"
+"$VENV_DIR/bin/python" "$APP_DIR/OC/scripts/make_app_icon.py" --png "$ICON_PNG" || true
+
+if [ "$OS_NAME" = "Darwin" ] && [ -d "$HOME/Desktop" ]; then
+  APP_BUNDLE="$HOME/Desktop/Orchest Computing.app"
+  echo "[5/5] Creating macOS Desktop app at $APP_BUNDLE..."
+  rm -rf "$APP_BUNDLE"
+  mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+
+  cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Orchest Computing</string>
+  <key>CFBundleDisplayName</key>
+  <string>Orchest Computing</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.hcmut.orchest-computing</string>
+  <key>CFBundleVersion</key>
+  <string>1.0.0</string>
+  <key>CFBundleExecutable</key>
+  <string>OrchestComputing</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+</dict>
+</plist>
+PLIST
+
+  if [ -f "$ICON_PNG" ] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+    ICONSET_DIR="$ORCHEST_HOME/AppIcon.iconset"
+    rm -rf "$ICONSET_DIR"
+    mkdir -p "$ICONSET_DIR"
+    sips -z 16 16     "$ICON_PNG" --out "$ICONSET_DIR/icon_16x16.png" >/dev/null 2>&1 || true
+    sips -z 32 32     "$ICON_PNG" --out "$ICONSET_DIR/icon_16x16@2x.png" >/dev/null 2>&1 || true
+    sips -z 32 32     "$ICON_PNG" --out "$ICONSET_DIR/icon_32x32.png" >/dev/null 2>&1 || true
+    sips -z 64 64     "$ICON_PNG" --out "$ICONSET_DIR/icon_32x32@2x.png" >/dev/null 2>&1 || true
+    sips -z 128 128   "$ICON_PNG" --out "$ICONSET_DIR/icon_128x128.png" >/dev/null 2>&1 || true
+    sips -z 256 256   "$ICON_PNG" --out "$ICONSET_DIR/icon_128x128@2x.png" >/dev/null 2>&1 || true
+    sips -z 256 256   "$ICON_PNG" --out "$ICONSET_DIR/icon_256x256.png" >/dev/null 2>&1 || true
+    iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns" >/dev/null 2>&1 || true
+    rm -rf "$ICONSET_DIR"
+  fi
+
+  cat > "$APP_BUNDLE/Contents/MacOS/OrchestComputing" <<LAUNCHER
+#!/usr/bin/env bash
+if lsof -iTCP:8000 -sTCP:LISTEN >/dev/null 2>&1; then
+  open "http://localhost:8000"
+else
+  osascript -e 'tell application "Terminal" to do script "$BIN_DIR/orchest-host"' -e 'tell application "Terminal" to activate'
+fi
+LAUNCHER
+  chmod +x "$APP_BUNDLE/Contents/MacOS/OrchestComputing"
+elif [ "$OS_NAME" = "Linux" ] && [ -d "$HOME/Desktop" ]; then
+  DESKTOP_FILE="$HOME/Desktop/Orchest-Computing.desktop"
+  echo "[5/5] Creating Linux Desktop shortcut at $DESKTOP_FILE..."
+  cat > "$DESKTOP_FILE" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Orchest Computing
+Comment=Distributed Edge Swarm MLOps Platform
+Exec=$BIN_DIR/orchest-host
+Icon=$ICON_PNG
+Terminal=true
+Categories=Development;Science;
+DESKTOP
+  chmod +x "$DESKTOP_FILE"
+fi
+
+echo ""
+echo "========================================================================"
+echo "  Installation Complete!"
+echo "  - Desktop App:               Orchest Computing (on Desktop if GUI)"
+echo "  - Run Host + Web Dashboard:  orchest-host"
+echo "  - Run Worker Node:           orchest-worker --help"
+echo "  (Ensure $BIN_DIR is in your PATH)"
+echo "========================================================================"
+

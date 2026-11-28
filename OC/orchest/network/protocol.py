@@ -23,6 +23,7 @@ class MessageType(str, Enum):
     INFERENCE_COMPLETE = "INFERENCE_COMPLETE"
     RELEASE_SESSION = "RELEASE_SESSION"
     STAGE_STATUS = "STAGE_STATUS"
+    PING = "PING"
 
 
 def serialize_tensor(tensor: torch.Tensor) -> bytes:

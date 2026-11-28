@@ -23,7 +23,13 @@ from pydantic import BaseModel
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 from orchest.executor.host import HostOrchestrator
-from orchest.network.dashboard_auth import TOKEN_HEADER, auth_headers, check_request
+from orchest.network.dashboard_auth import TOKEN_ENV, TOKEN_HEADER, auth_headers, check_request, configured_token
+from orchest.network.remote_tunnel import GLOBAL_TUNNEL_REGISTRY
+from orchest.network.public_tunnel import GLOBAL_PUBLIC_TUNNEL
+from orchest.updater import apply_update, check_for_updates, get_current_version, schedule_process_restart
+from orchest.network.transport import TensorTransportClient
+from orchest.network.protocol import MessageType
+from orchest.profiler.node_profiler import NodeMetrics
 from orchest.executor.worker import WorkerNode
 from orchest.executor.swarm_generator import SwarmAutoregressiveGenerator
 from orchest.models.cache_cleaner import (
@@ -245,6 +251,7 @@ def startup_event():
 
 @app.on_event("shutdown")
 def shutdown_event():
+    GLOBAL_PUBLIC_TUNNEL.stop()
     host_orchestrator.stop()
     local_worker.stop()
 
@@ -291,12 +298,25 @@ def get_cluster_status():
     except Exception:
         pass
 
+    host_ver = get_current_version()
+    nodes_payload = []
+    for n in nodes:
+        nd = n.to_dict()
+        mode = getattr(n, "connection_mode", host_orchestrator.worker_modes.get(n.node_id, "lan"))
+        nd["connection_mode"] = mode
+        nd["tunnel_active"] = (mode == "reverse_tunnel" and GLOBAL_TUNNEL_REGISTRY.is_connected(n.node_id))
+        w_ver = host_ver if n.node_id == host_orchestrator.node_id else host_orchestrator.worker_versions.get(n.node_id)
+        nd["app_version"] = w_ver
+        nd["version_mismatch"] = bool(w_ver and w_ver != host_ver)
+        nodes_payload.append(nd)
+
     return {
+        "host_version": host_ver,
         "node_count": len(nodes),
         "active_nodes_count": len([n for n in nodes if getattr(n, "enabled", True)]),
         "active_model": host_orchestrator.active_model_name or "Qwen/Qwen2.5-0.5B-Instruct",
         "model_configs": MODEL_CONFIGS,
-        "nodes": [n.to_dict() for n in nodes],
+        "nodes": nodes_payload,
         "node_configs": host_orchestrator.node_configs,
         "slice_plan": [s.to_dict() for s in host_orchestrator.current_slice_plan],
     }
@@ -332,14 +352,25 @@ def delete_node(req: NodeDeleteRequest):
 def ping_node(req: NodePingRequest):
     start = time.time()
     reachable = False
-    try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(1.5)
-        sock.connect((req.ip, req.port))
-        sock.close()
-        reachable = True
-    except Exception:
-        reachable = False
+    if req.ip and req.ip.startswith("tunnel://"):
+        ok, res_meta, _ = TensorTransportClient.send_and_receive_tensor(
+            target_ip=req.ip,
+            target_port=req.port,
+            msg_type=MessageType.PING,
+            meta={"ts": start},
+            secret_key=host_orchestrator.secret_key,
+            timeout=5.0,
+        )
+        reachable = bool(ok)
+    else:
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(2.0)
+            sock.connect((req.ip, req.port))
+            sock.close()
+            reachable = True
+        except Exception:
+            reachable = False
 
     rtt_ms = round((time.time() - start) * 1000, 2)
     if host_orchestrator and req.node_id in host_orchestrator.worker_nodes:
@@ -350,6 +381,269 @@ def ping_node(req: NodePingRequest):
         "reachable": reachable,
         "rtt_ms": rtt_ms if reachable else 999.0,
     }
+
+
+# ---------------------------------------------------------
+# Remote, Cloud (GCP), VM & Google Colab Tunnel APIs
+# ---------------------------------------------------------
+
+class RemoteWorkerRegisterRequest(BaseModel):
+    node_metrics: Dict[str, Any]
+    tcp_port: int = 5555
+    worker_status: str = "IDLE"
+    connection_mode: str = "direct"  # "direct" | "reverse_tunnel"
+    app_version: Optional[str] = None
+
+
+class RemoteWorkerHeartbeatRequest(BaseModel):
+    node_metrics: Optional[Dict[str, Any]] = None
+    node_id: Optional[str] = None
+    tcp_port: int = 5555
+    worker_status: str = "IDLE"
+    connection_mode: str = "direct"
+    app_version: Optional[str] = None
+
+
+class RemoteWorkerUnregisterRequest(BaseModel):
+    node_id: str
+
+
+class ManualRemoteNodeRequest(BaseModel):
+    ip_address: str
+    tcp_port: int = 5555
+    node_id: Optional[str] = None
+    alias: Optional[str] = None
+    ram_total_mb: float = 16384.0
+    vram_total_mb: float = 15360.0
+    gpu_name: str = "Remote Cloud/VM GPU"
+    device_type: str = "cuda"
+    estimated_tflops: float = 20.0
+
+
+@app.post("/api/cluster/register")
+def register_remote_worker(req: RemoteWorkerRegisterRequest):
+    try:
+        nm = NodeMetrics.from_dict(req.node_metrics)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid node_metrics: {e}")
+
+    res = host_orchestrator.register_remote_worker(
+        node_metrics=nm,
+        tcp_port=req.tcp_port,
+        connection_mode=req.connection_mode,
+        app_version=req.app_version,
+    )
+    if res.get("status") == "REJECTED":
+        raise HTTPException(status_code=403, detail=res.get("reason", "Rejected"))
+    return res
+
+
+@app.post("/api/cluster/heartbeat")
+def heartbeat_remote_worker(req: RemoteWorkerHeartbeatRequest):
+    nm = None
+    nid = req.node_id
+    if req.node_metrics:
+        try:
+            nm = NodeMetrics.from_dict(req.node_metrics)
+            nid = nm.node_id
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Invalid node_metrics: {e}")
+    if not nid:
+        raise HTTPException(status_code=400, detail="node_id or node_metrics is required")
+
+    ok = host_orchestrator.heartbeat_remote_worker(nid, node_metrics=nm, app_version=req.app_version)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"Worker '{nid}' is not registered")
+    return {"status": "OK", "node_id": nid}
+
+
+@app.post("/api/cluster/unregister")
+def unregister_remote_worker(req: RemoteWorkerUnregisterRequest):
+    removed = host_orchestrator.unregister_remote_worker(req.node_id)
+    GLOBAL_TUNNEL_REGISTRY.unregister_session(req.node_id)
+    return {"status": "SUCCESS" if removed else "NOT_FOUND", "node_id": req.node_id}
+
+
+@app.post("/api/cluster/add_node")
+def add_manual_remote_node(req: ManualRemoteNodeRequest):
+    """
+    Manually registers a reachable remote VM / GCP Compute Engine / Tailscale node
+    by IP/hostname and TCP port, probing reachability and RTT first.
+    """
+    ip = req.ip_address.strip()
+    if not ip:
+        raise HTTPException(status_code=400, detail="ip_address is required")
+
+    start = time.time()
+    reachable = False
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(3.0)
+        sock.connect((ip, req.tcp_port))
+        sock.close()
+        reachable = True
+    except Exception:
+        reachable = False
+
+    rtt_ms = round((time.time() - start) * 1000, 2) if reachable else 999.0
+    if not reachable:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Cannot reach {ip}:{req.tcp_port}. Ensure Worker is running and firewall allows TCP {req.tcp_port}, or use --reverse-tunnel for NAT/Colab.",
+        )
+
+    from orchest.profiler.node_profiler import GPUMetrics
+    nid = req.node_id or f"remote_{ip.replace('.', '_')}_{req.tcp_port}"
+    gpu = GPUMetrics(
+        index=0,
+        name=req.gpu_name,
+        vram_total_mb=req.vram_total_mb,
+        vram_free_mb=req.vram_total_mb,
+        vram_used_mb=0.0,
+        utilization_pct=0.0,
+        temperature_c=None,
+        compute_capability="Remote",
+        device_type=req.device_type,
+        estimated_tflops=req.estimated_tflops,
+    )
+    nm = NodeMetrics(
+        node_id=nid,
+        hostname=req.alias or ip,
+        ip_address=ip,
+        os_system="Linux",
+        os_release="Remote",
+        arch="x86_64",
+        cpu_model="Remote Cloud/VM CPU",
+        cpu_cores_physical=4,
+        cpu_cores_logical=8,
+        cpu_frequency_mhz=2400.0,
+        cpu_usage_pct=0.0,
+        ram_total_mb=req.ram_total_mb,
+        ram_available_mb=req.ram_total_mb,
+        ram_used_pct=0.0,
+        gpus=[gpu],
+        battery_pct=None,
+        power_plugged=True,
+        timestamp=time.time(),
+        status="READY",
+    )
+    if req.alias:
+        host_orchestrator.update_node_config(nid, alias=req.alias, enabled=True)
+    res = host_orchestrator.register_remote_worker(
+        node_metrics=nm,
+        tcp_port=req.tcp_port,
+        connection_mode="direct",
+        rtt_ms=rtt_ms,
+        bw_mbps=100.0,
+    )
+    return {"status": "SUCCESS", "reachable": True, "rtt_ms": rtt_ms, "registration": res}
+
+
+@app.get("/api/cluster/remote_info")
+def get_remote_connection_info(request: Request):
+    token = configured_token()
+    host_header = request.headers.get("host") or "localhost:8000"
+    scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
+    local_url = f"{scheme}://{host_header}"
+    pub_status = GLOBAL_PUBLIC_TUNNEL.status()
+    effective_url = pub_status.get("public_url") or local_url
+    return {
+        "host_url": effective_url,
+        "local_url": local_url,
+        "public_tunnel": pub_status,
+        "token_configured": token is not None,
+        "token_valid": token is not None and len(token) >= 16,
+        "active_tunnels": GLOBAL_TUNNEL_REGISTRY.connected_node_ids(),
+        "colab_command": (
+            f"python apps/worker_node.py --host-url {effective_url} "
+            f"--token {token or '<SET_ORCHEST_DASHBOARD_TOKEN>'} --reverse-tunnel"
+        ),
+        "gcp_vm_command": (
+            f"python apps/worker_node.py --host-url {effective_url} "
+            f"--token {token or '<SET_ORCHEST_DASHBOARD_TOKEN>'} --advertise-ip <VM_PUBLIC_IP> --port 5555"
+        ),
+    }
+
+
+@app.get("/api/tunnel/public/status")
+def public_tunnel_status():
+    return GLOBAL_PUBLIC_TUNNEL.status()
+
+
+@app.post("/api/tunnel/public/start")
+def public_tunnel_start(request: Request):
+    import secrets
+    # Auto-generate a strong session token if none was configured yet so Colab workers can authenticate immediately
+    if not configured_token() or len(configured_token() or "") < 16:
+        os.environ[TOKEN_ENV] = secrets.token_urlsafe(24)
+    try:
+        st = GLOBAL_PUBLIC_TUNNEL.start(local_port=8000, auto_install=True, timeout=25.0)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to start Cloudflare Tunnel: {e}")
+
+    token = configured_token()
+    pub_url = st.get("public_url")
+    return {
+        **st,
+        "token": token,
+        "colab_command": f"python apps/worker_node.py --host-url {pub_url} --token {token} --reverse-tunnel",
+    }
+
+
+@app.post("/api/tunnel/public/stop")
+def public_tunnel_stop():
+    return GLOBAL_PUBLIC_TUNNEL.stop()
+
+
+@app.get("/api/tunnel/stream/{node_id}")
+def tunnel_stream(node_id: str):
+    """Persistent binary HTTP stream consumed by a ReverseTunnelClient (Colab / NAT VM)."""
+    return StreamingResponse(
+        GLOBAL_TUNNEL_REGISTRY.stream_generator(node_id),
+        media_type="application/octet-stream",
+        headers={
+            "Cache-Control": "no-cache, no-store",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/tunnel/reply/{node_id}/{req_id}")
+async def tunnel_reply(node_id: str, req_id: str, request: Request):
+    """Receives binary TensorPacket responses from a ReverseTunnelClient."""
+    body = await request.body()
+    ok = GLOBAL_TUNNEL_REGISTRY.submit_reply(node_id, req_id, body)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Unknown or expired tunnel request")
+    return {"status": "OK"}
+
+
+# ---------------------------------------------------------
+# OTA Self-Update & Version Management APIs
+# ---------------------------------------------------------
+
+@app.get("/api/system/version")
+def system_version():
+    return {"version": get_current_version()}
+
+
+@app.get("/api/system/update/check")
+def system_update_check():
+    try:
+        return check_for_updates()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Update check failed: {e}")
+
+
+@app.post("/api/system/update/apply")
+def system_update_apply():
+    try:
+        result = apply_update(install_deps=True)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Update failed: {e}")
+    if result.get("restart_required"):
+        schedule_process_restart(delay_sec=0.8)
+    return result
 
 
 # ---------------------------------------------------------

@@ -12,12 +12,15 @@ from transformers import AutoModelForCausalLM
 from ..profiler.node_profiler import NodeProfiler, NodeMetrics
 from ..network.discovery import UDPDiscoveryService, NodeBeacon
 from ..network.transport import TensorTransportServer, TensorTransportClient
+from ..network.remote_tunnel import ReverseTunnelClient
+from ..network.dashboard_auth import TOKEN_ENV, TOKEN_HEADER
 from ..network.protocol import MessageType
 from ..models.auto_slicer import AutoModelSlicer, ModelSliceModule
 from .kv_cache import KVCacheSessionStore, KVCacheMismatchError, run_stage_with_cache
 from . import device_stats
 from ..models.cache_cleaner import cleanup_incomplete_downloads
 from ..models.model_policy import ModelNotAllowedError, check_model_allowed, is_model_allowed
+from ..updater import get_current_version
 
 logger = logging.getLogger("WorkerNode")
 
@@ -38,8 +41,22 @@ class WorkerNode:
         auto_accept: bool = True,
         transport_type: str = "raw_tcp",
         enable_discovery_listener: bool = True,
+        host_url: Optional[str] = None,
+        auth_token: Optional[str] = None,
+        advertise_ip: Optional[str] = None,
+        reverse_tunnel: bool = False,
+        ssl_verify: bool = True,
     ):
-        self.profiler = NodeProfiler(node_id=node_id)
+        import os
+        self.host_url = (host_url or os.environ.get("ORCHEST_HOST_URL", "")).strip().rstrip("/") or None
+        self.auth_token = (auth_token or os.environ.get(TOKEN_ENV, "")).strip() or None
+        self.reverse_tunnel = bool(reverse_tunnel)
+        self.ssl_verify = bool(ssl_verify)
+        effective_ip = f"tunnel://{node_id}" if (self.reverse_tunnel and node_id) else advertise_ip
+        self.profiler = NodeProfiler(node_id=node_id, advertise_ip=effective_ip)
+        if self.reverse_tunnel and not effective_ip:
+            self.profiler.advertise_ip = f"tunnel://{self.profiler.node_id}"
+
         self.tcp_port = tcp_port
         self.discovery_port = discovery_port
         self.secret_key = secret_key
@@ -51,6 +68,8 @@ class WorkerNode:
         self.transport_server = TensorTransportServer(
             host="0.0.0.0", port=tcp_port, secret_key=secret_key, transport_type=transport_type
         )
+        self._tunnel_client: Optional[ReverseTunnelClient] = None
+        self._remote_heartbeat_thread: Optional[threading.Thread] = None
 
         self.loaded_model: Optional[nn.Module] = None
         self.slice_module: Optional[ModelSliceModule] = None
@@ -134,6 +153,93 @@ class WorkerNode:
         self.discovery_service.start_beacon_sender(beacon_provider, interval_sec=2.0)
         logger.info("UDP Discovery Beacon broadcast started.")
 
+        if self.host_url:
+            self._start_remote_uplink()
+
+    def _remote_headers(self) -> Dict[str, str]:
+        return {TOKEN_HEADER: self.auth_token} if self.auth_token else {}
+
+    def _start_remote_uplink(self) -> None:
+        """Connects to a remote Host over HTTP/HTTPS (GCP, VM, Tailscale, or Colab tunnel)."""
+        import requests
+        from urllib.parse import urlparse
+
+        parsed = urlparse(self.host_url)
+        if parsed.hostname:
+            self.connected_host_ip = parsed.hostname
+            self.connected_host_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+
+        if self.reverse_tunnel:
+            self._tunnel_client = ReverseTunnelClient(
+                host_url=self.host_url,
+                node_id=self.profiler.node_id,
+                message_handler=self._on_message_received,
+                auth_token=self.auth_token,
+                secret_key=self.secret_key,
+                ssl_verify=self.ssl_verify,
+            )
+            self._tunnel_client.start()
+
+        def _uplink_loop():
+            session = requests.Session()
+            reg_url = f"{self.host_url}/api/cluster/register"
+            hb_url = f"{self.host_url}/api/cluster/heartbeat"
+            mode = "reverse_tunnel" if self.reverse_tunnel else "direct"
+            registered = False
+
+            while self._is_running:
+                try:
+                    metrics = self.profiler.profile()
+                    payload = {
+                        "node_metrics": metrics.to_dict(),
+                        "tcp_port": self.tcp_port,
+                        "worker_status": self.status,
+                        "connection_mode": mode,
+                        "app_version": get_current_version(),
+                    }
+                    url = hb_url if registered else reg_url
+                    r = session.post(
+                        url,
+                        json=payload,
+                        headers=self._remote_headers(),
+                        timeout=8.0,
+                        verify=self.ssl_verify,
+                    )
+                    if r.status_code == 200:
+                        if not registered:
+                            logger.info(f"Registered with remote Host at {self.host_url} (mode={mode}).")
+                        registered = True
+                    elif r.status_code == 404:
+                        registered = False
+                    else:
+                        logger.warning(f"Remote host {url} returned {r.status_code}: {r.text[:150]}")
+                except Exception as e:
+                    registered = False
+                    logger.warning(f"Remote host uplink error ({self.host_url}): {e}")
+
+                for _ in range(30):
+                    if not self._is_running:
+                        break
+                    time.sleep(0.1)
+
+            if registered:
+                try:
+                    session.post(
+                        f"{self.host_url}/api/cluster/unregister",
+                        json={"node_id": self.profiler.node_id},
+                        headers=self._remote_headers(),
+                        timeout=3.0,
+                        verify=self.ssl_verify,
+                    )
+                except Exception:
+                    pass
+            session.close()
+
+        self._remote_heartbeat_thread = threading.Thread(
+            target=_uplink_loop, daemon=True, name="RemoteHostUplink"
+        )
+        self._remote_heartbeat_thread.start()
+
     def switch_transport(self, new_transport: str):
         if self.transport_type == new_transport:
             return
@@ -154,6 +260,11 @@ class WorkerNode:
 
     def stop(self):
         self._is_running = False
+        if self._tunnel_client is not None:
+            self._tunnel_client.stop()
+            self._tunnel_client = None
+        if self._remote_heartbeat_thread and self._remote_heartbeat_thread.is_alive():
+            self._remote_heartbeat_thread.join(timeout=1.5)
         self.discovery_service.stop()
         self.transport_server.stop()
         self.kv_store.clear()
@@ -267,6 +378,8 @@ class WorkerNode:
             if session_id:
                 self.kv_store.release(session_id)
             return None
+        elif msg_type == MessageType.PING:
+            return {"pong": True, "node_id": self.profiler.node_id, "timestamp": time.time()}, None
         return None
 
     def _handle_dispatch_slice(self, meta: Dict[str, Any]):

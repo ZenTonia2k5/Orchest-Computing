@@ -54,11 +54,13 @@ class HostOrchestrator:
         self.transport_type = transport
         self.allowlist = allowlist or []
         self.discovery_service = UDPDiscoveryService(port=discovery_port)
-        self.fault_monitor = FaultToleranceMonitor(heartbeat_timeout_sec=8.0)
+        self.fault_monitor = FaultToleranceMonitor(heartbeat_timeout_sec=15.0)
         self.partitioner = DynamicPartitioner(calibration_params=self.calibration_params)
 
         self.worker_nodes: Dict[str, NodeMetrics] = {}
         self.worker_ports: Dict[str, int] = {}
+        self.worker_modes: Dict[str, str] = {}  # node_id -> "lan" | "direct" | "reverse_tunnel"
+        self.worker_versions: Dict[str, str] = {}
         self.node_configs: Dict[str, Dict[str, Any]] = self._load_node_configs()
         self.current_slice_plan: List[SliceAssignment] = []
         self.active_model_name: Optional[str] = None
@@ -143,10 +145,101 @@ class HostOrchestrator:
             removed = True
         if node_id in self.worker_ports:
             del self.worker_ports[node_id]
+        if node_id in self.worker_modes:
+            del self.worker_modes[node_id]
         if node_id in self.node_configs:
             del self.node_configs[node_id]
             self._save_node_configs()
             removed = True
+        return removed
+
+    def register_remote_worker(
+        self,
+        node_metrics: NodeMetrics,
+        tcp_port: int = 5555,
+        connection_mode: str = "direct",
+        rtt_ms: Optional[float] = None,
+        bw_mbps: Optional[float] = None,
+        app_version: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Registers or refreshes a remote worker (GCP VM, Virtual Machine, Tailscale, or
+        Google Colab reverse-tunnel) without relying on LAN UDP broadcast.
+        """
+        node_id = node_metrics.node_id
+        if node_id == self.node_id:
+            return {"status": "IGNORED", "reason": "Cannot register self as remote worker."}
+        if self.allowlist and node_id not in self.allowlist:
+            logger.warning(f"Unauthorized remote worker attempt: [{node_id}] ({node_metrics.ip_address})")
+            return {"status": "REJECTED", "reason": "Node ID not in host allowlist."}
+
+        cfg = self.node_configs.get(node_id, {})
+        setattr(node_metrics, "alias", cfg.get("alias", getattr(node_metrics, "alias", node_id)))
+        setattr(node_metrics, "enabled", cfg.get("enabled", True))
+        setattr(node_metrics, "tcp_port", int(tcp_port))
+        setattr(node_metrics, "connection_mode", connection_mode)
+
+        # Conservative WAN defaults until a ping/bandwidth probe updates them
+        if rtt_ms is not None:
+            setattr(node_metrics, "last_rtt_ms", float(rtt_ms))
+        elif not hasattr(node_metrics, "last_rtt_ms"):
+            setattr(node_metrics, "last_rtt_ms", 25.0 if connection_mode != "lan" else 1.0)
+
+        if bw_mbps is not None:
+            setattr(node_metrics, "last_bw_mbps", float(bw_mbps))
+        elif not hasattr(node_metrics, "last_bw_mbps"):
+            setattr(node_metrics, "last_bw_mbps", 100.0 if connection_mode != "lan" else 1000.0)
+
+        self.worker_nodes[node_id] = node_metrics
+        self.worker_ports[node_id] = int(tcp_port)
+        self.worker_modes[node_id] = connection_mode
+        if app_version:
+            self.worker_versions[node_id] = app_version
+        self.fault_monitor.update_heartbeat(node_metrics)
+        logger.info(
+            f"Registered Remote Worker [{node_id}] mode={connection_mode} addr={node_metrics.ip_address}:{tcp_port} "
+            f"RAM={node_metrics.ram_available_mb}MB"
+        )
+        return {"status": "REGISTERED", "node_id": node_id, "connection_mode": connection_mode}
+
+    def heartbeat_remote_worker(
+        self,
+        node_id: str,
+        node_metrics: Optional[NodeMetrics] = None,
+        rtt_ms: Optional[float] = None,
+        app_version: Optional[str] = None,
+    ) -> bool:
+        """Refreshes heartbeat for an already-registered remote worker."""
+        if app_version:
+            self.worker_versions[node_id] = app_version
+        if node_metrics is not None:
+            mode = self.worker_modes.get(node_id, "direct")
+            prev_rtt = getattr(self.worker_nodes.get(node_id), "last_rtt_ms", None)
+            prev_bw = getattr(self.worker_nodes.get(node_id), "last_bw_mbps", None)
+            self.register_remote_worker(
+                node_metrics,
+                tcp_port=self.worker_ports.get(node_id, 5555),
+                connection_mode=mode,
+                rtt_ms=rtt_ms if rtt_ms is not None else prev_rtt,
+                bw_mbps=prev_bw,
+                app_version=app_version,
+            )
+            return True
+        existing = self.worker_nodes.get(node_id)
+        if existing is None:
+            return False
+        self.fault_monitor.update_heartbeat(existing)
+        return True
+
+    def unregister_remote_worker(self, node_id: str) -> bool:
+        removed = False
+        if node_id in self.worker_nodes:
+            del self.worker_nodes[node_id]
+            removed = True
+        if node_id in self.worker_ports:
+            del self.worker_ports[node_id]
+        if node_id in self.worker_modes:
+            del self.worker_modes[node_id]
         return removed
 
     def start_discovery(self):

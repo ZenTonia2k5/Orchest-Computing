@@ -1743,7 +1743,205 @@ document.addEventListener('DOMContentLoaded', () => {
     // ---------------------------------------------------------
     // 9. MANAGE FLEET TAB: PC Cards, Rename, Save, On/Off, Delete
     // ---------------------------------------------------------
+    // OTA System Update Checker & Applier
+    // ---------------------------------------------------------
+    const btnCheckUpdates = document.getElementById('btn-hdr-check-updates');
+    const updateModal = document.getElementById('modal-system-update');
+    const btnCloseUpdate = document.getElementById('btn-close-update-modal');
+    const btnApplyUpdate = document.getElementById('btn-apply-system-update');
+    const hdrVersionEl = document.getElementById('hdr-app-version');
+
+    (async function loadSystemVersion() {
+        try {
+            const r = await fetch('/api/system/version');
+            if (r.ok) {
+                const d = await r.json();
+                if (hdrVersionEl && d.version) hdrVersionEl.innerText = `v${d.version}`;
+            }
+        } catch (e) {}
+    })();
+
+    if (btnCloseUpdate && updateModal) {
+        btnCloseUpdate.addEventListener('click', () => { updateModal.style.display = 'none'; });
+    }
+    if (btnCheckUpdates && updateModal) {
+        btnCheckUpdates.addEventListener('click', async () => {
+            updateModal.style.display = 'flex';
+            const sub = document.getElementById('update-modal-subtitle');
+            const st = document.getElementById('update-modal-status');
+            const notes = document.getElementById('update-modal-notes');
+            sub.innerText = 'Checking GitHub Releases...';
+            st.innerText = 'Contacting update server...';
+            notes.style.display = 'none';
+            btnApplyUpdate.style.display = 'none';
+
+            try {
+                const res = await fetch('/api/system/update/check');
+                const data = await res.json();
+                if (!res.ok) {
+                    sub.innerText = 'Check Failed';
+                    st.innerText = `❌ ${data.detail || 'Could not reach release server.'}`;
+                    return;
+                }
+                if (data.update_available) {
+                    sub.innerText = `New version available: v${data.latest_version}`;
+                    st.innerHTML = `Current: <strong>v${data.current_version}</strong> → Latest: <strong style="color:#34d399;">v${data.latest_version}</strong><br>SHA256 checksum verified on install. Your <code>models/</code> and fleet config will be preserved.`;
+                    if (data.release_notes) {
+                        notes.innerText = data.release_notes;
+                        notes.style.display = 'block';
+                    }
+                    btnApplyUpdate.style.display = 'inline-block';
+                } else {
+                    sub.innerText = `Up to date (v${data.current_version})`;
+                    st.innerText = `✅ You are running the latest version of Orchest Computing (v${data.current_version}).`;
+                }
+            } catch (err) {
+                sub.innerText = 'Check Error';
+                st.innerText = `❌ ${err.message}`;
+            }
+        });
+    }
+    if (btnApplyUpdate) {
+        btnApplyUpdate.addEventListener('click', async () => {
+            const st = document.getElementById('update-modal-status');
+            btnApplyUpdate.disabled = true;
+            btnApplyUpdate.innerText = '⏳ Downloading & Verifying...';
+            try {
+                const res = await fetch('/api/system/update/apply', { method: 'POST' });
+                const data = await res.json();
+                if (!res.ok) {
+                    st.innerText = `❌ Update aborted: ${data.detail || 'Unknown error'}`;
+                    btnApplyUpdate.disabled = false;
+                    btnApplyUpdate.innerText = '⬇️ Update & Restart Now';
+                    return;
+                }
+                st.innerText = `✅ Updated to v${data.to_version}${data.deps_updated ? ' (dependencies updated)' : ''}. Restarting Orchest...`;
+                btnApplyUpdate.style.display = 'none';
+                setTimeout(async () => {
+                    for (let i = 0; i < 20; i++) {
+                        try {
+                            const ping = await fetch('/api/system/version');
+                            if (ping.ok) { window.location.reload(); return; }
+                        } catch (e) {}
+                        await new Promise(r => setTimeout(r, 1000));
+                    }
+                    window.location.reload();
+                }, 1500);
+            } catch (err) {
+                st.innerText = `❌ ${err.message}`;
+                btnApplyUpdate.disabled = false;
+                btnApplyUpdate.innerText = '⬇️ Update & Restart Now';
+            }
+        });
+    }
+
+    // ---------------------------------------------------------
     document.getElementById('btn-refresh-fleet').addEventListener('click', fetchCluster);
+
+    const remoteModal = document.getElementById('modal-remote-connect');
+    const btnOpenRemote = document.getElementById('btn-open-remote-modal');
+    const btnCloseRemote = document.getElementById('btn-close-remote-modal');
+    const btnStartTunnel = document.getElementById('btn-start-public-tunnel');
+    const btnStopTunnel = document.getElementById('btn-stop-public-tunnel');
+    const btnCopyColab = document.getElementById('btn-copy-colab-cmd');
+
+    async function refreshRemoteModalInfo() {
+        try {
+            const r = await fetch('/api/cluster/remote_info');
+            const info = await r.json();
+            document.getElementById('remote-colab-cmd').innerText = info.colab_command || '';
+            document.getElementById('remote-token-status').innerText = info.token_valid ? '✅ Configured (Valid)' : '⚠️ Auto-generated on Tunnel Start';
+            document.getElementById('remote-tunnel-count').innerText = (info.active_tunnels || []).length;
+
+            const pt = info.public_tunnel || {};
+            const urlBox = document.getElementById('public-tunnel-url-box');
+            if (pt.running && pt.public_url) {
+                urlBox.style.display = 'block';
+                urlBox.innerHTML = `🌐 Public URL Active: <strong>${pt.public_url}</strong>`;
+                if (btnStartTunnel) btnStartTunnel.style.display = 'none';
+                if (btnStopTunnel) btnStopTunnel.style.display = 'inline-block';
+            } else {
+                urlBox.style.display = 'none';
+                if (btnStartTunnel) btnStartTunnel.style.display = 'inline-block';
+                if (btnStopTunnel) btnStopTunnel.style.display = 'none';
+            }
+        } catch (e) {
+            document.getElementById('remote-colab-cmd').innerText = 'Failed to fetch remote info.';
+        }
+    }
+
+    if (btnOpenRemote && remoteModal) {
+        btnOpenRemote.addEventListener('click', async () => {
+            remoteModal.style.display = 'flex';
+            await refreshRemoteModalInfo();
+        });
+    }
+    if (btnStartTunnel) {
+        btnStartTunnel.addEventListener('click', async () => {
+            btnStartTunnel.disabled = true;
+            btnStartTunnel.innerText = '⏳ Starting Tunnel...';
+            try {
+                const res = await fetch('/api/tunnel/public/start', { method: 'POST' });
+                const data = await res.json();
+                if (!res.ok) {
+                    alert(`Failed to start tunnel: ${data.detail || 'Unknown error'}`);
+                } else {
+                    await refreshRemoteModalInfo();
+                }
+            } catch (err) {
+                alert(`Tunnel error: ${err.message}`);
+            } finally {
+                btnStartTunnel.disabled = false;
+                btnStartTunnel.innerText = '🚀 Start Public Tunnel';
+            }
+        });
+    }
+    if (btnStopTunnel) {
+        btnStopTunnel.addEventListener('click', async () => {
+            await fetch('/api/tunnel/public/stop', { method: 'POST' });
+            await refreshRemoteModalInfo();
+        });
+    }
+    if (btnCopyColab) {
+        btnCopyColab.addEventListener('click', async () => {
+            const txt = document.getElementById('remote-colab-cmd').innerText;
+            try {
+                await navigator.clipboard.writeText(txt);
+                btnCopyColab.innerText = '✅ Copied!';
+                setTimeout(() => { btnCopyColab.innerText = '📋 Copy Command'; }, 1500);
+            } catch (e) {}
+        });
+    }
+    if (btnCloseRemote && remoteModal) {
+        btnCloseRemote.addEventListener('click', () => { remoteModal.style.display = 'none'; });
+    }
+    const btnAddRemote = document.getElementById('btn-add-remote-node');
+    if (btnAddRemote) {
+        btnAddRemote.addEventListener('click', async () => {
+            const ip = document.getElementById('remote-node-ip').value.trim();
+            const port = parseInt(document.getElementById('remote-node-port').value || '5555', 10);
+            const alias = document.getElementById('remote-node-alias').value.trim() || null;
+            const statusEl = document.getElementById('remote-add-status');
+            if (!ip) { statusEl.innerText = 'Please enter IP or hostname.'; return; }
+            statusEl.innerText = 'Probing node...';
+            try {
+                const res = await fetch('/api/cluster/add_node', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ip_address: ip, tcp_port: port, alias }),
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    statusEl.innerText = `❌ ${data.detail || 'Connection failed'}`;
+                } else {
+                    statusEl.innerText = `✅ Connected! RTT: ${data.rtt_ms} ms`;
+                    await fetchCluster();
+                }
+            } catch (err) {
+                statusEl.innerText = `❌ ${err.message}`;
+            }
+        });
+    }
 
     function renderFleetManagement() {
         const container = document.getElementById('fleet-nodes-container');
@@ -1809,6 +2007,15 @@ document.addEventListener('DOMContentLoaded', () => {
                             <span class="prop-label">IP & Port:</span>
                             <span class="prop-val">${n.ip_address}:${n.tcp_port || 5555}</span>
                         </div>
+                        <div class="fleet-prop-row">
+                            <span class="prop-label">Link Mode:</span>
+                            <span class="prop-val">${n.connection_mode === 'reverse_tunnel' ? '🚇 Reverse Tunnel (NAT/Colab)' : (n.connection_mode === 'direct' ? '☁️ Direct Cloud/VM' : '🏠 Local LAN')}</span>
+                        </div>
+                        ${n.app_version ? `
+                        <div class="fleet-prop-row">
+                            <span class="prop-label">Version:</span>
+                            <span class="prop-val">${n.version_mismatch ? `<span style="color: #fbbf24; font-weight: 600;">⚠️ v${n.app_version} (Mismatch!)</span>` : `✅ v${n.app_version}`}</span>
+                        </div>` : ''}
                         <div class="fleet-prop-row">
                             <span class="prop-label">Compute Device:</span>
                             <span class="prop-val">${devName}</span>

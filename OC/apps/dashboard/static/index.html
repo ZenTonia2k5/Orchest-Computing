@@ -49,6 +49,10 @@
             </div>
 
             <div class="header-status">
+                <button class="btn-installed-models-hdr" id="btn-hdr-check-updates" title="Check for OTA software updates">
+                    <span>🔄 Check for Updates</span>
+                    <span class="installed-models-count-badge" id="hdr-app-version">v1.0.0</span>
+                </button>
                 <button class="btn-installed-models-hdr" id="btn-hdr-installed-models" title="View Installed Models (Name, Layers, Version, Time, Size)">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
                     <span>Installed Models</span>
@@ -724,7 +728,10 @@
                     <span class="stat-label">Cluster Memory Pool</span>
                     <span class="stat-val" style="color: var(--accent-cyan);" id="fleet-total-vram">0 GB</span>
                 </div>
-                <div class="fleet-actions">
+                <div class="fleet-actions" style="display: flex; gap: 10px; align-items: center;">
+                    <button class="btn btn-primary" id="btn-open-remote-modal" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none;">
+                        <span>🌐 Connect Cloud / VM / Colab</span>
+                    </button>
                     <button class="btn btn-secondary" id="btn-refresh-fleet">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                         <span>Refresh LAN Scan</span>
@@ -751,6 +758,78 @@
                 </div>
             </div>
         </main>
+    </div>
+
+    <!-- MODAL: SYSTEM OTA UPDATE -->
+    <div class="modal-backdrop" id="modal-system-update" style="display: none;">
+        <div class="modal-dialog glass-panel" style="max-width: 520px;">
+            <div class="modal-header">
+                <div class="modal-title-box">
+                    <div class="modal-icon">🔄</div>
+                    <div>
+                        <h3>Orchest OTA Software Update</h3>
+                        <span class="modal-subtitle" id="update-modal-subtitle">Checking GitHub Releases...</span>
+                    </div>
+                </div>
+                <button class="btn-close-modal" id="btn-close-update-modal">✕</button>
+            </div>
+            <div class="modal-body" style="display: flex; flex-direction: column; gap: 12px;">
+                <div id="update-modal-status" style="font-size: 0.92rem; line-height: 1.5;"></div>
+                <pre id="update-modal-notes" style="display: none; padding: 10px; border-radius: 6px; background: rgba(0,0,0,0.35); color: #cbd5e1; font-size: 0.82rem; white-space: pre-wrap;"></pre>
+                <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 6px;">
+                    <button class="btn btn-primary" id="btn-apply-system-update" style="display: none; background: #10b981; border: none;">⬇️ Update &amp; Restart Now</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: CONNECT REMOTE / CLOUD / VM / COLAB -->
+    <div class="modal-backdrop" id="modal-remote-connect" style="display: none;">
+        <div class="modal-dialog glass-panel" style="max-width: 680px;">
+            <div class="modal-header">
+                <div class="modal-title-box">
+                    <div class="modal-icon">🌐</div>
+                    <div>
+                        <h3>Connect Remote VM, Google Cloud &amp; Google Colab</h3>
+                        <span class="modal-subtitle">Join cross-network GPUs via Direct TCP or NAT-traversed Reverse Tunnel</span>
+                    </div>
+                </div>
+                <button class="btn-close-modal" id="btn-close-remote-modal">✕</button>
+            </div>
+            <div class="modal-body" style="display: flex; flex-direction: column; gap: 18px;">
+                <div style="padding: 14px; border-radius: 10px; background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(14, 165, 233, 0.25);">
+                    <h4 style="margin: 0 0 8px 0; color: var(--accent-cyan);">1. Direct Remote VM / Google Cloud (Public IP or Tailscale/VPN)</h4>
+                    <div style="display: grid; grid-template-columns: 2fr 1fr 1.5fr; gap: 8px; margin-bottom: 10px;">
+                        <input type="text" id="remote-node-ip" placeholder="IP / Hostname (e.g. 34.87.x.x)" style="padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: #fff;">
+                        <input type="number" id="remote-node-port" value="5555" placeholder="Port" style="padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: #fff;">
+                        <input type="text" id="remote-node-alias" placeholder="Alias (e.g. GCP-T4)" style="padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: #fff;">
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 12px;">
+                        <button class="btn btn-primary" id="btn-add-remote-node">➕ Probe &amp; Connect Node</button>
+                        <span id="remote-add-status" style="font-size: 0.85rem; color: var(--text-muted);"></span>
+                    </div>
+                </div>
+
+                <div style="padding: 14px; border-radius: 10px; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.25);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px;">
+                        <h4 style="margin: 0; color: var(--accent-emerald);">2. Google Colab / Behind-NAT Worker (Reverse Tunnel)</h4>
+                        <div style="display: flex; gap: 6px;">
+                            <button class="btn btn-primary" id="btn-start-public-tunnel" style="padding: 6px 12px; font-size: 0.82rem; background: #10b981; border: none;">🚀 Start Public Tunnel</button>
+                            <button class="btn btn-secondary" id="btn-stop-public-tunnel" style="padding: 6px 12px; font-size: 0.82rem; display: none;">⏹ Stop Tunnel</button>
+                        </div>
+                    </div>
+                    <p style="margin: 0 0 8px 0; font-size: 0.86rem; color: var(--text-muted);">
+                        Click <strong>Start Public Tunnel</strong> to expose port 8000 via Cloudflare Tunnel automatically (no manual CLI needed), then copy &amp; run this command on Google Colab or any NAT'd VM:
+                    </p>
+                    <div id="public-tunnel-url-box" style="margin-bottom: 8px; font-size: 0.85rem; color: #34d399; display: none;"></div>
+                    <pre id="remote-colab-cmd" style="margin: 0 0 8px 0; padding: 10px; border-radius: 6px; background: rgba(0,0,0,0.4); color: #a7f3d0; font-size: 0.8rem; overflow-x: auto; white-space: pre-wrap;">Loading...</pre>
+                    <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem; color: var(--text-muted);">
+                        <div>Token status: <strong id="remote-token-status">Checking...</strong> &nbsp;|&nbsp; Active tunnels: <strong id="remote-tunnel-count">0</strong></div>
+                        <button class="btn btn-secondary" id="btn-copy-colab-cmd" style="padding: 4px 10px; font-size: 0.78rem;">📋 Copy Command</button>
+                    </div>
+                </div>
+            </div>
+        </div>
     </div>
 
     <!-- MODAL 1: PREFILL & DECODE ANALYTICAL BREAKDOWN MODAL -->
