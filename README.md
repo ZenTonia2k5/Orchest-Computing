@@ -19,13 +19,6 @@ Bấm vào nút tương ứng với hệ điều hành của bạn để tải b
 curl -fsSL https://raw.githubusercontent.com/ZenTonia2k5/Orchest-Computing/main/install.sh | bash
 ```
 
----
-
-## 🔄 Tự động cập nhật (OTA Auto-Update)
-
-Sau khi cài đặt, bạn **không bao giờ phải tải lại toàn bộ bộ cài** khi có phiên bản mới. Chỉ cần bấm nút **🔄 Check for Updates** trên góc phải của Dashboard UI để tải phần mã nguồn mới (~2–5 MB), kiểm tra SHA256 và tự khởi động lại.
-
----
 
 ## 📖 Tài liệu chi tiết
 - [README chi tiết của nền tảng (OC/README.md)](OC/README.md)
