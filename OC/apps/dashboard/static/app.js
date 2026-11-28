@@ -78,51 +78,150 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // 1. Navigation Switcher (Host vs Worker vs Manage Fleet)
-    const btnHost = document.getElementById('btn-mode-host');
-    const btnWorker = document.getElementById('btn-mode-worker');
+    // 1. Navigation Switcher (Animated Host <-> Worker Toggle + Independent Manage Fleet)
+    const btnModeToggle = document.getElementById('btn-mode-toggle');
+    const modeCurrentLabel = document.getElementById('mode-current-label');
+    const modeHoverHint = document.getElementById('mode-hover-hint');
     const btnManage = document.getElementById('btn-mode-manage');
+    const btnBackFromManage = document.getElementById('btn-back-from-manage');
 
     const viewHost = document.getElementById('view-host');
     const viewWorker = document.getElementById('view-worker');
     const viewManage = document.getElementById('view-manage');
     const headerBadge = document.getElementById('header-status-badge');
 
-    function switchView(target) {
-        activeView = target;
-        try {
-            localStorage.setItem('orchest_active_mode', target);
-        } catch (e) {}
+    let currentMainMode = 'host'; // 'host' | 'worker'
 
-        [btnHost, btnWorker, btnManage].forEach(b => b.classList.remove('active'));
-        [viewHost, viewWorker, viewManage].forEach(v => v.classList.remove('active'));
-
-        if (target === 'host') {
-            btnHost.classList.add('active');
-            viewHost.classList.add('active');
-            updateHeaderStatus();
-        } else if (target === 'worker') {
-            btnWorker.classList.add('active');
-            viewWorker.classList.add('active');
-            headerBadge.innerText = '⚡ Worker Node Control Active';
-            fetchWorkerMetrics();
-        } else if (target === 'manage') {
-            btnManage.classList.add('active');
-            viewManage.classList.add('active');
-            headerBadge.innerText = '🛠️ Fleet Management Active';
-            renderFleetManagement();
+    function updateModeToggleVisuals() {
+        if (!btnModeToggle) return;
+        if (currentMainMode === 'host') {
+            btnModeToggle.classList.add('is-host');
+            btnModeToggle.classList.remove('is-worker');
+            btnModeToggle.setAttribute('data-mode', 'host');
+            if (modeCurrentLabel) modeCurrentLabel.innerText = '👑 Host Mode';
+            if (modeHoverHint) modeHoverHint.innerText = '⇄ Switch to Worker Mode';
+            if (btnBackFromManage) btnBackFromManage.innerText = '← Back to Host Mode';
+        } else {
+            btnModeToggle.classList.add('is-worker');
+            btnModeToggle.classList.remove('is-host');
+            btnModeToggle.setAttribute('data-mode', 'worker');
+            if (modeCurrentLabel) modeCurrentLabel.innerText = '⚡ Worker Mode';
+            if (modeHoverHint) modeHoverHint.innerText = '⇄ Switch to Host Mode';
+            if (btnBackFromManage) btnBackFromManage.innerText = '← Back to Worker Mode';
         }
     }
 
-    btnHost.addEventListener('click', () => switchView('host'));
-    btnWorker.addEventListener('click', () => switchView('worker'));
-    btnManage.addEventListener('click', () => switchView('manage'));
+    function switchView(target) {
+        if (target === 'host' || target === 'worker') {
+            currentMainMode = target;
+            try {
+                localStorage.setItem('orchest_active_mode', target);
+            } catch (e) {}
+        }
+        activeView = target;
 
-    // Restore saved mode preference
-    const savedActiveMode = localStorage.getItem('orchest_active_mode') || 'host';
-    if (savedActiveMode !== 'host') {
-        switchView(savedActiveMode);
+        updateModeToggleVisuals();
+        if (btnManage) btnManage.classList.toggle('active', target === 'manage');
+        [viewHost, viewWorker, viewManage].forEach(v => v && v.classList.remove('active'));
+
+        if (target === 'host') {
+            if (viewHost) viewHost.classList.add('active');
+            updateHeaderStatus();
+        } else if (target === 'worker') {
+            if (viewWorker) viewWorker.classList.add('active');
+            headerBadge.innerText = '⚡ Worker Node Control Active';
+            fetchWorkerMetrics();
+        } else if (target === 'manage') {
+            if (viewManage) viewManage.classList.add('active');
+            headerBadge.innerText = '🛠️ Fleet Management Active';
+            renderFleetManagement();
+            loadEnvTokensStatus();
+        }
     }
+
+    if (btnModeToggle) {
+        btnModeToggle.addEventListener('click', () => {
+            if (activeView === 'manage') {
+                // Clicking toggle while in Manage Fleet switches to the other mode and exits Manage Fleet
+                const nextMode = currentMainMode === 'host' ? 'worker' : 'host';
+                switchView(nextMode);
+            } else {
+                const nextMode = currentMainMode === 'host' ? 'worker' : 'host';
+                switchView(nextMode);
+            }
+        });
+    }
+    if (btnManage) {
+        btnManage.addEventListener('click', () => {
+            if (activeView === 'manage') {
+                switchView(currentMainMode);
+            } else {
+                switchView('manage');
+            }
+        });
+    }
+    if (btnBackFromManage) {
+        btnBackFromManage.addEventListener('click', () => switchView(currentMainMode));
+    }
+
+    // Restore saved main mode preference (never auto-opens manage subpage)
+    const savedActiveMode = localStorage.getItem('orchest_active_mode');
+    switchView(savedActiveMode === 'worker' ? 'worker' : 'host');
+
+    // Env Tokens Management (.env)
+    async function loadEnvTokensStatus() {
+        try {
+            const res = await fetch('/api/system/env_tokens');
+            if (!res.ok) return;
+            const d = await res.json();
+            const pathEl = document.getElementById('env-file-path-label');
+            const hfEl = document.getElementById('status-hf-token');
+            const dashEl = document.getElementById('status-dash-token');
+            if (pathEl && d.env_path) pathEl.innerText = d.env_path;
+            if (hfEl) {
+                hfEl.innerText = d.hf_token_set ? `✅ Set (${d.hf_token_masked})` : 'Not set';
+                hfEl.style.color = d.hf_token_set ? '#34d399' : 'var(--text-muted)';
+            }
+            if (dashEl) {
+                dashEl.innerText = d.dashboard_token_set ? `✅ Set (${d.dashboard_token_masked})` : 'Not set';
+                dashEl.style.color = d.dashboard_token_set ? '#34d399' : 'var(--text-muted)';
+            }
+        } catch (e) {}
+    }
+
+    async function postEnvTokenUpdate(payload) {
+        try {
+            const res = await fetch('/api/system/env_tokens', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                showToast({ type: 'warn', icon: '⚠️', title: 'Token Error', message: escapeHtml(String(data.detail || 'Failed to save')), duration: 5000 });
+                return;
+            }
+            showToast({ type: 'success', icon: '🔑', title: 'Tokens Updated', message: 'Saved to local .env and applied immediately.', duration: 4000 });
+            loadEnvTokensStatus();
+        } catch (err) {
+            showToast({ type: 'warn', icon: '⚠️', title: 'Token Error', message: escapeHtml(err.message), duration: 5000 });
+        }
+    }
+
+    document.getElementById('btn-save-hf-token')?.addEventListener('click', () => {
+        const inp = document.getElementById('input-hf-token');
+        if (!inp || !inp.value.trim()) return;
+        postEnvTokenUpdate({ hf_token: inp.value.trim() });
+        inp.value = '';
+    });
+    document.getElementById('btn-clear-hf-token')?.addEventListener('click', () => postEnvTokenUpdate({ clear_hf: true }));
+    document.getElementById('btn-save-dash-token')?.addEventListener('click', () => {
+        const inp = document.getElementById('input-dash-token');
+        if (!inp || !inp.value.trim()) return;
+        postEnvTokenUpdate({ dashboard_token: inp.value.trim() });
+        inp.value = '';
+    });
+    document.getElementById('btn-clear-dash-token')?.addEventListener('click', () => postEnvTokenUpdate({ clear_dashboard: true }));
 
     // ---------------------------------------------------------
     // Component Collapsible & Visibility Toolbar Handlers
@@ -1027,26 +1126,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (data.slice_plan) {
                 currentSlicePlan = data.slice_plan || [];
-                if (showAnimation) {
-                    data.slice_plan.forEach(s => { s.node.download_pct = 35; });
-                    renderHostView(data);
-                    renderVisualExecutionMap(data.slice_plan, getEffectiveActiveNodes());
-
-                    setTimeout(() => {
-                        data.slice_plan.forEach(s => { s.node.download_pct = 70; });
-                        renderHostView(data);
-                        renderVisualExecutionMap(data.slice_plan, getEffectiveActiveNodes());
-                    }, 400);
-
-                    setTimeout(() => {
-                        data.slice_plan.forEach(s => { s.node.download_pct = 100; });
-                        renderHostView(data);
-                        renderVisualExecutionMap(data.slice_plan, getEffectiveActiveNodes());
-                    }, 800);
-                } else {
-                    renderHostView(data);
-                    renderVisualExecutionMap(data.slice_plan, getEffectiveActiveNodes());
-                }
+                renderHostView(data);
+                renderVisualExecutionMap(data.slice_plan, getEffectiveActiveNodes());
+                fetchInstalledModels(false);
             }
         } catch (err) {
             console.error('Partition error:', err);
@@ -2634,8 +2716,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         installedList.innerHTML = models.map(m => {
-            const statusClass = m.status === 'Ready' ? 'pill-status-ready' : (m.status === 'Config Only' ? 'pill-status-config' : 'pill-status-incomplete');
-            const statusIcon = m.status === 'Ready' ? '✅' : (m.status === 'Config Only' ? '📋' : '⚠️');
+            const statusClass = m.status === 'Ready'
+                ? 'pill-status-ready'
+                : (m.status === 'Installing' ? 'pill-status-config' : (m.status === 'Config Only' ? 'pill-status-config' : 'pill-status-incomplete'));
+            const statusIcon = m.status === 'Ready'
+                ? '✅'
+                : (m.status === 'Installing' ? '⏳' : (m.status === 'Config Only' ? '📋' : '⚠️'));
 
             return `
                 <div class="installed-model-card" data-model-name="${m.name}">
@@ -2682,11 +2768,15 @@ document.addEventListener('DOMContentLoaded', () => {
                                 <span>${m.dtype}</span>
                             </span>
                         ` : ''}
-                        <span class="model-pill ${statusClass}" title="Model Status">
+                        <span class="model-pill ${statusClass} ${m.status === 'Installing' ? 'btn-inspect-install-progress' : ''}"
+                              style="${m.status === 'Installing' ? 'cursor: pointer; border: 1px solid rgba(56,189,248,0.5);' : ''}"
+                              title="${m.status === 'Installing' ? 'Click to view per-worker download % and ETA' : 'Model Status'}">
                             <span>${statusIcon}</span>
-                            <span>${m.status}</span>
+                            <span>${m.status}${m.status === 'Installing' ? ' (View %)' : ''}</span>
                         </span>
                     </div>
+
+                    ${m.status === 'Installing' ? `<div class="install-progress-drawer" style="display: none; margin-top: 10px; padding: 10px; border-radius: 8px; background: rgba(0,0,0,0.3); border: 1px solid rgba(56,189,248,0.2);">Loading worker progress...</div>` : ''}
 
                     <div class="installed-model-footer">
                         <span style="font-family: var(--font-mono); font-size: 0.72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 650px;" title="${m.path}">
@@ -2696,6 +2786,86 @@ document.addEventListener('DOMContentLoaded', () => {
                 </div>
             `;
         }).join('');
+
+        // Attach Installing progress inspector
+        let progressTimer = null;
+        async function refreshInstallDrawer(drawer) {
+            try {
+                const r = await fetch('/api/models/install_progress');
+                if (!r.ok) return;
+                const d = await r.json();
+                const workers = d.workers || [];
+                const ov = d.overall || {};
+                const ovEta = (ov.eta_seconds !== null && ov.eta_seconds !== undefined)
+                    ? `ETA ~${ov.eta_seconds}s`
+                    : (ov.percent >= 100 ? 'Done' : 'Calculating...');
+                const ovSize = ov.total_mb > 0 ? `${ov.downloaded_mb} / ${ov.total_mb} MB` : `${ov.downloaded_mb || 0} MB`;
+                const ovHtml = `
+                    <div style="margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid rgba(255,255,255,0.1);">
+                        <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; font-size: 0.86rem;">
+                            <span><strong>📊 Overall Cluster Progress</strong></span>
+                            <span><strong>${ov.percent ?? 0}%</strong> • ${ovSize} • ${ov.speed_mb_s ?? 0} MB/s • <strong>${ovEta}</strong></span>
+                        </div>
+                        <div style="height: 8px; border-radius: 999px; background: rgba(255,255,255,0.12); overflow: hidden; margin-bottom: 3px;">
+                            <div style="width: ${Math.min(100, Math.max(0, ov.percent || 0))}%; height: 100%; background: linear-gradient(90deg, #6366f1, #38bdf8, #10b981); transition: width 0.4s;"></div>
+                        </div>
+                        <div style="font-size: 0.72rem; color: var(--text-muted);">
+                            Layers installed: ${ov.layers_installed ?? 0} / ${ov.layers_total ?? 0} layers
+                        </div>
+                    </div>
+                `;
+                const workersHtml = workers.map(w => {
+                    const etaTxt = (w.eta_seconds !== null && w.eta_seconds !== undefined)
+                        ? `ETA ~${w.eta_seconds}s`
+                        : (w.stage_state === 'ready' ? 'Done' : 'Calculating...');
+                    const sizeTxt = w.total_mb > 0 ? `${w.downloaded_mb} / ${w.total_mb} MB` : `${w.downloaded_mb} MB`;
+                    return `
+                        <div style="margin-bottom: 8px; font-size: 0.80rem;">
+                            <div style="display: flex; justify-content: space-between; margin-bottom: 3px;">
+                                <span><strong>${w.alias || w.node_id}</strong> (${w.ip_address})</span>
+                                <span>${w.percent}% • ${sizeTxt} • ${w.speed_mb_s} MB/s • <strong>${etaTxt}</strong></span>
+                            </div>
+                            <div style="height: 6px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; margin-bottom: 2px;">
+                                <div style="width: ${Math.min(100, Math.max(0, w.percent))}%; height: 100%; background: linear-gradient(90deg, #38bdf8, #10b981); transition: width 0.4s;"></div>
+                            </div>
+                            <div style="font-size: 0.70rem; color: var(--text-muted);">
+                                Layers: ${w.layers_installed ?? 0} / ${w.layers_total ?? 0} layers
+                            </div>
+                        </div>
+                    `;
+                }).join('') || '<div style="font-size:0.82rem; color: var(--text-muted);">No active workers.</div>';
+                drawer.innerHTML = ovHtml + workersHtml;
+                if (!d.installing && progressTimer) {
+                    clearInterval(progressTimer);
+                    progressTimer = null;
+                }
+            } catch (e) {}
+        }
+
+        installedList.querySelectorAll('.btn-inspect-install-progress').forEach(pill => {
+            pill.addEventListener('click', () => {
+                const card = pill.closest('.installed-model-card');
+                const drawer = card ? card.querySelector('.install-progress-drawer') : null;
+                if (!drawer) return;
+                const isHidden = drawer.style.display === 'none';
+                drawer.style.display = isHidden ? 'block' : 'none';
+                if (isHidden) {
+                    refreshInstallDrawer(drawer);
+                    if (progressTimer) clearInterval(progressTimer);
+                    progressTimer = setInterval(() => {
+                        if (!modalInstalled || modalInstalled.style.display === 'none') {
+                            clearInterval(progressTimer);
+                            progressTimer = null;
+                            return;
+                        }
+                        refreshInstallDrawer(drawer);
+                    }, 1500);
+                } else if (progressTimer) {
+                    clearInterval(progressTimer);
+                    progressTimer = null;
+                }
+            });
+        });
 
         // Attach Select buttons
         installedList.querySelectorAll('.btn-select-installed-model').forEach(btn => {
@@ -2732,6 +2902,17 @@ document.addEventListener('DOMContentLoaded', () => {
         // Attach Delete buttons
         installedList.querySelectorAll('.btn-delete-installed-model').forEach(btn => {
             btn.addEventListener('click', async () => {
+                if (currentEngineEnabled) {
+                    showToast({
+                        type: 'warn',
+                        icon: '⚠️',
+                        title: 'Đang chạy Swarm Inference',
+                        message: 'Vui lòng bấm <strong>Stop / Standby Mode</strong> để tắt inference trước khi xóa mô hình!',
+                        duration: 6000
+                    });
+                    return;
+                }
+
                 const modelPath = btn.getAttribute('data-delete-path');
                 const modelName = btn.getAttribute('data-delete-name');
                 if (!modelPath) return;
@@ -2746,18 +2927,30 @@ document.addEventListener('DOMContentLoaded', () => {
                     const resp = await fetch('/api/models/delete', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ path: modelPath })
+                        body: JSON.stringify({ path: modelPath, model_name: modelName })
                     });
                     const res = await resp.json();
                     if (resp.ok && res.status === 'SUCCESS') {
-                        if (typeof showToast === 'function') {
-                            showToast(`Deleted ${modelName} (Reclaimed ${res.reclaimed_str})`, 'success');
-                        }
-                        fetchInstalledModels(true);
+                        showToast({
+                            type: 'success',
+                            icon: '🗑️',
+                            title: 'Đã xóa mô hình',
+                            message: `Đã xóa <strong>${modelName}</strong> (Giải phóng ${res.reclaimed_str}).`,
+                            duration: 5000
+                        });
+                        activeModelName = '';
+                        const sel = document.getElementById('model-selector');
+                        if (sel && sel.value === modelName) sel.value = '';
+                        await fetchInstalledModels(true);
+                        await fetchCluster();
                     } else {
-                        if (typeof showToast === 'function') {
-                            showToast(`Failed to delete model: ${res.detail || res.message}`, 'error');
-                        }
+                        showToast({
+                            type: 'warn',
+                            icon: '⚠️',
+                            title: 'Không thể xóa mô hình',
+                            message: escapeHtml(String(res.detail || res.message || 'Unknown error')),
+                            duration: 6000
+                        });
                         btn.disabled = false;
                         btn.textContent = '🗑️';
                     }
@@ -2900,6 +3093,19 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (fabBtn) fabBtn.className = 'sticky-engine-fab standby';
                 if (fabIcon) fabIcon.innerText = '▶️';
                 if (fabTooltip) fabTooltip.innerText = 'Start Swarm Inference';
+            }
+            const modelsModalOpen = installedModal && installedModal.style.display === 'flex';
+            if (engineState === 'INITIALIZING' || previousEngineStatus !== engineState || modelsModalOpen) {
+                fetchInstalledModels(modelsModalOpen);
+            }
+            if (data.last_error && previousEngineStatus === 'INITIALIZING' && engineState === 'STANDBY') {
+                showToast({
+                    type: 'warn',
+                    icon: '⚠️',
+                    title: 'Không thể nạp mô hình',
+                    message: escapeHtml(String(data.last_error)),
+                    duration: 8000
+                });
             }
             previousEngineStatus = engineState;
         } catch (err) {

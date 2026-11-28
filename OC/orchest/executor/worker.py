@@ -78,6 +78,18 @@ class WorkerNode:
         # Last slice-load failure (e.g. OOM while loading weights), reported to the host
         self.last_load_error: Optional[str] = None
         self.slice_info: Optional[Dict[str, Any]] = None
+        self.download_progress: Dict[str, Any] = {
+            "active": False,
+            "model_name": None,
+            "percent": 0.0,
+            "downloaded_bytes": 0,
+            "total_bytes": 0,
+            "speed_bps": 0.0,
+            "eta_seconds": None,
+            "layers_installed": 0,
+            "layers_total": 0,
+            "stage": "idle",
+        }
         self.next_node_ip: Optional[str] = None
         self.next_node_port: Optional[int] = None
         self.status = "OFFLINE"
@@ -372,6 +384,7 @@ class WorkerNode:
                 "loaded_layers": loaded,
                 "load_error": self.last_load_error,
                 "node_id": self.profiler.node_id,
+                "download_progress": dict(self.download_progress),
             }, None
         elif msg_type == MessageType.RELEASE_SESSION:
             session_id = meta.get("session_id")
@@ -470,8 +483,122 @@ class WorkerNode:
         self.slice_module = None
         self.last_load_error = None
         requested_dtype = meta.get("dtype")
+        stop_monitor = threading.Event()
+        slice_layers_total = max(0, int(end_idx) - int(start_idx) + 1)
+
+        def _monitor_download():
+            import json
+            import os
+            from ..models.cache_cleaner import get_app_models_dir, _get_dir_size
+
+            models_dir = get_app_models_dir()
+            repo_folder = f"models--{model_name.replace('/', '--')}"
+            app_hub = os.path.join(models_dir, "hub", repo_folder)
+            sys_hub = os.path.expanduser(os.path.join("~/.cache/huggingface/hub", repo_folder))
+
+            # Determine exact shards needed for [start_idx..end_idx] if sharded
+            needed_files = None
+            try:
+                from huggingface_hub import hf_hub_download
+                for idx_name in ("model.safetensors.index.json", "pytorch_model.bin.index.json"):
+                    try:
+                        idx_path = hf_hub_download(repo_id=model_name, filename=idx_name, cache_dir=models_dir)
+                        with open(idx_path, "r", encoding="utf-8") as f:
+                            wmap = json.load(f).get("weight_map", {})
+                        if wmap:
+                            def _need(k: str) -> bool:
+                                for li in range(start_idx, end_idx + 1):
+                                    if f".{li}." in k or f"layers.{li}." in k or f"h.{li}." in k or f"block.{li}." in k:
+                                        return True
+                                if start_idx == 0 and any(t in k for t in ("embed_tokens", "wte", "word_embeddings")):
+                                    return True
+                                if end_idx == total_layers - 1 and any(t in k for t in ("norm", "ln_f", "final_layernorm", "lm_head", "embed_out")):
+                                    return True
+                                return False
+                            needed_files = {shard for pname, shard in wmap.items() if _need(pname)}
+                        break
+                    except Exception:
+                        continue
+            except Exception:
+                needed_files = None
+
+            total_bytes = 0
+            try:
+                from huggingface_hub import HfApi
+                info = HfApi().model_info(model_name, files_metadata=True)
+                for sib in getattr(info, "siblings", []) or []:
+                    fname = getattr(sib, "rfilename", "") or ""
+                    sz = getattr(sib, "size", None)
+                    if not sz:
+                        continue
+                    if needed_files is not None:
+                        if fname in needed_files:
+                            total_bytes += int(sz)
+                    else:
+                        if fname.endswith((".safetensors", ".bin", ".pt")):
+                            total_bytes += int(sz)
+                if total_bytes == 0:
+                    for sib in getattr(info, "siblings", []) or []:
+                        sz = getattr(sib, "size", None)
+                        if sz:
+                            total_bytes += int(sz)
+            except Exception:
+                total_bytes = 0
+
+            self.download_progress = {
+                "active": True,
+                "model_name": model_name,
+                "percent": 0.0,
+                "downloaded_bytes": 0,
+                "total_bytes": total_bytes,
+                "speed_bps": 0.0,
+                "eta_seconds": None,
+                "layers_installed": 0,
+                "layers_total": slice_layers_total,
+                "stage": "downloading",
+            }
+
+            prev_bytes = 0
+            prev_t = time.time()
+            ema_speed = 0.0
+
+            while not stop_monitor.is_set():
+                cur_bytes = _get_dir_size(app_hub) if os.path.exists(app_hub) else 0
+                if cur_bytes == 0 and os.path.exists(sys_hub):
+                    cur_bytes = _get_dir_size(sys_hub)
+
+                now = time.time()
+                dt = max(now - prev_t, 0.1)
+                inst_speed = max(0.0, (cur_bytes - prev_bytes) / dt)
+                ema_speed = inst_speed if ema_speed == 0.0 else (0.35 * inst_speed + 0.65 * ema_speed)
+                prev_bytes = cur_bytes
+                prev_t = now
+
+                if total_bytes > 0:
+                    pct = min(99.0, round((cur_bytes / total_bytes) * 100.0, 1))
+                    remaining = max(0, total_bytes - cur_bytes)
+                    eta = round(remaining / ema_speed, 1) if ema_speed > 1024 else None
+                else:
+                    pct = 0.0
+                    eta = None
+
+                self.download_progress = {
+                    "active": True,
+                    "model_name": model_name,
+                    "percent": pct,
+                    "downloaded_bytes": cur_bytes,
+                    "total_bytes": total_bytes,
+                    "speed_bps": round(ema_speed, 1),
+                    "eta_seconds": eta,
+                    "layers_installed": 0,
+                    "layers_total": slice_layers_total,
+                    "stage": "loading_weights" if (total_bytes > 0 and cur_bytes >= total_bytes * 0.98) else "downloading",
+                }
+                stop_monitor.wait(0.5)
 
         def _bg_load():
+            monitor_t = threading.Thread(target=_monitor_download, daemon=True, name="DownloadProgressMonitor")
+            monitor_t.start()
             device = "cpu"
             if torch.cuda.is_available():
                 device = "cuda:0"
@@ -494,8 +621,24 @@ class WorkerNode:
                     ),
                 )
                 self.status = "READY"
+                stop_monitor.set()
+                self.download_progress = {
+                    **self.download_progress,
+                    "active": False,
+                    "percent": 100.0,
+                    "eta_seconds": 0.0,
+                    "layers_installed": slice_layers_total,
+                    "layers_total": slice_layers_total,
+                    "stage": "ready",
+                }
                 logger.info(f"Model Slice [{start_idx}..{end_idx}] loaded successfully on {device} via selective sharding.")
             except BaseException as e:
+                stop_monitor.set()
+                self.download_progress = {
+                    **self.download_progress,
+                    "active": False,
+                    "stage": "error",
+                }
                 is_interrupted = isinstance(e, (KeyboardInterrupt, SystemExit))
                 if is_interrupted:
                     logger.info("Model download/loading interrupted by user (SIGINT/abort).")

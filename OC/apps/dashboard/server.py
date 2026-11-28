@@ -24,9 +24,12 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../.
 
 from orchest.executor.host import HostOrchestrator
 from orchest.network.dashboard_auth import TOKEN_ENV, TOKEN_HEADER, auth_headers, check_request, configured_token
+from orchest.network.env_store import get_token_status, load_env_file, save_env_tokens
 from orchest.network.remote_tunnel import GLOBAL_TUNNEL_REGISTRY
 from orchest.network.public_tunnel import GLOBAL_PUBLIC_TUNNEL
 from orchest.updater import apply_update, check_for_updates, get_current_version, schedule_process_restart
+
+load_env_file()
 from orchest.network.transport import TensorTransportClient
 from orchest.network.protocol import MessageType
 from orchest.profiler.node_profiler import NodeMetrics
@@ -648,6 +651,31 @@ def system_update_apply(req: Optional[UpdateApplyRequest] = None):
     return result
 
 
+class EnvTokensRequest(BaseModel):
+    hf_token: Optional[str] = None
+    dashboard_token: Optional[str] = None
+    clear_hf: bool = False
+    clear_dashboard: bool = False
+
+
+@app.get("/api/system/env_tokens")
+def system_get_env_tokens():
+    return get_token_status()
+
+
+@app.post("/api/system/env_tokens")
+def system_save_env_tokens(req: EnvTokensRequest):
+    try:
+        return save_env_tokens(
+            hf_token=req.hf_token,
+            dashboard_token=req.dashboard_token,
+            clear_hf=req.clear_hf,
+            clear_dashboard=req.clear_dashboard,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 # ---------------------------------------------------------
 # Worker Node APIs (Authorization, Status, Logs)
 # ---------------------------------------------------------
@@ -1033,10 +1061,17 @@ def toggle_engine(req: EngineToggleRequest):
                     )
                     host_orchestrator.deploy_slice_plan()
                 swarm_generator.warmup_model(target_model)
-                SWARM_ENGINE_STATE["status"] = "RUNNING"
+                if swarm_generator.pipeline_executor is not None:
+                    swarm_generator.pipeline_executor.wait_until_ready(timeout_s=900.0, poll_s=1.5)
+                if SWARM_ENGINE_STATE["enabled"]:
+                    SWARM_ENGINE_STATE["status"] = "RUNNING"
+                else:
+                    SWARM_ENGINE_STATE["status"] = "STANDBY"
             except Exception as e:
                 print(f"Warmup error: {e}")
-                SWARM_ENGINE_STATE["status"] = "RUNNING"
+                SWARM_ENGINE_STATE["enabled"] = False
+                SWARM_ENGINE_STATE["status"] = "STANDBY"
+                SWARM_ENGINE_STATE["last_error"] = str(e)
 
         threading.Thread(target=_warmup_worker, daemon=True).start()
     else:
@@ -1081,8 +1116,18 @@ def get_installed_models(include_system_cache: bool = True):
     name, layers, time, version, size, architecture, status, etc.
     """
     models = list_installed_models(include_system_cache=include_system_cache)
+    installing_name = None
+    if local_worker.status == "LOADING" and isinstance(local_worker.slice_info, dict):
+        installing_name = local_worker.slice_info.get("model_name")
+    elif SWARM_ENGINE_STATE.get("status") == "INITIALIZING" and host_orchestrator.active_model_name:
+        installing_name = host_orchestrator.active_model_name
+
+    seen_installing = False
     for m in models:
         name = m.get("name")
+        if installing_name and name == installing_name and m.get("status") != "Ready":
+            m["status"] = "Installing"
+            seen_installing = True
         if name in MODEL_CONFIGS:
             cfg = MODEL_CONFIGS[name]
             if not m.get("layers"):
@@ -1098,6 +1143,25 @@ def get_installed_models(include_system_cache: bool = True):
             if not m.get("num_kv_heads"):
                 m["num_kv_heads"] = cfg.get("num_kv_heads")
 
+    if installing_name and not seen_installing and not any(m.get("name") == installing_name and m.get("status") == "Ready" for m in models):
+        cfg = MODEL_CONFIGS.get(installing_name, {})
+        models.insert(0, {
+            "name": installing_name,
+            "layers": cfg.get("num_layers"),
+            "params": cfg.get("params"),
+            "version": "downloading",
+            "full_version": "downloading",
+            "architecture": "Transformer",
+            "dtype": "N/A",
+            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "size_bytes": 0,
+            "size_str": "Downloading...",
+            "status": "Installing",
+            "location": "App Models (OC/models)",
+            "is_app_cache": True,
+            "path": get_app_models_dir(),
+        })
+
     total_bytes = sum(m.get("size_bytes", 0) for m in models)
     return {
         "status": "SUCCESS",
@@ -1109,16 +1173,147 @@ def get_installed_models(include_system_cache: bool = True):
     }
 
 
+@app.get("/api/models/install_progress")
+def get_models_install_progress():
+    """Returns per-worker model download/loading progress (%, MB, speed, ETA)."""
+    workers_progress = []
+    plan = host_orchestrator.current_slice_plan or []
+    seen_ids = set()
+
+    for idx, sa in enumerate(plan):
+        node = sa.node
+        nid = node.node_id
+        if nid in seen_ids:
+            continue
+        seen_ids.add(nid)
+        alias = getattr(node, "alias", nid)
+        is_local = (nid == host_orchestrator.node_id or nid == local_worker.profiler.node_id)
+
+        if is_local:
+            dp = dict(local_worker.download_progress)
+            w_status = local_worker.status
+        else:
+            ok, st_meta, _ = TensorTransportClient.send_and_receive_tensor(
+                target_ip=node.ip_address,
+                target_port=getattr(node, "tcp_port", 5555),
+                msg_type=MessageType.STAGE_STATUS,
+                meta={"stage_index": idx},
+                secret_key=host_orchestrator.secret_key,
+                transport_type=host_orchestrator.transport_type,
+                timeout=2.0,
+            )
+            dp = st_meta.get("download_progress", {}) if ok else {}
+            w_status = st_meta.get("worker_status", "UNREACHABLE") if ok else "UNREACHABLE"
+
+        dl_b = dp.get("downloaded_bytes", 0) or 0
+        tot_b = dp.get("total_bytes", 0) or 0
+        spd_b = dp.get("speed_bps", 0.0) or 0.0
+        l_tot = dp.get("layers_total") or sa.layers_count
+        l_inst = l_tot if w_status == "READY" else (dp.get("layers_installed", 0) or 0)
+        workers_progress.append({
+            "node_id": nid,
+            "alias": alias,
+            "ip_address": node.ip_address,
+            "stage": idx,
+            "layers": [sa.layer_start, sa.layer_end],
+            "layers_installed": l_inst,
+            "layers_total": l_tot,
+            "worker_status": w_status,
+            "percent": dp.get("percent", 100.0 if w_status == "READY" else 0.0),
+            "downloaded_mb": round(dl_b / (1024 * 1024), 1),
+            "total_mb": round(tot_b / (1024 * 1024), 1),
+            "speed_mb_s": round(spd_b / (1024 * 1024), 2),
+            "eta_seconds": dp.get("eta_seconds"),
+            "stage_state": dp.get("stage", "ready" if w_status == "READY" else "idle"),
+        })
+
+    if not workers_progress:
+        dp = dict(local_worker.download_progress)
+        dl_b = dp.get("downloaded_bytes", 0) or 0
+        tot_b = dp.get("total_bytes", 0) or 0
+        spd_b = dp.get("speed_bps", 0.0) or 0.0
+        l_tot = dp.get("layers_total", 0) or 0
+        l_inst = l_tot if local_worker.status == "READY" else (dp.get("layers_installed", 0) or 0)
+        workers_progress.append({
+            "node_id": local_worker.profiler.node_id,
+            "alias": "Local Worker",
+            "ip_address": "127.0.0.1",
+            "stage": 0,
+            "layers": [],
+            "layers_installed": l_inst,
+            "layers_total": l_tot,
+            "worker_status": local_worker.status,
+            "percent": dp.get("percent", 0.0),
+            "downloaded_mb": round(dl_b / (1024 * 1024), 1),
+            "total_mb": round(tot_b / (1024 * 1024), 1),
+            "speed_mb_s": round(spd_b / (1024 * 1024), 2),
+            "eta_seconds": dp.get("eta_seconds"),
+            "stage_state": dp.get("stage", "idle"),
+        })
+
+    ov_dl = round(sum(w["downloaded_mb"] for w in workers_progress), 1)
+    ov_tot = round(sum(w["total_mb"] for w in workers_progress), 1)
+    ov_spd = round(sum(w["speed_mb_s"] for w in workers_progress), 2)
+    ov_layers_inst = sum(w["layers_installed"] for w in workers_progress)
+    ov_layers_tot = sum(w["layers_total"] for w in workers_progress)
+    if ov_tot > 0:
+        ov_pct = min(100.0, round((ov_dl / ov_tot) * 100.0, 1))
+    elif workers_progress:
+        ov_pct = round(sum(w["percent"] for w in workers_progress) / len(workers_progress), 1)
+    else:
+        ov_pct = 0.0
+    etas = [w["eta_seconds"] for w in workers_progress if w.get("eta_seconds") is not None]
+    ov_eta = max(etas) if etas else None
+
+    return {
+        "installing": bool(local_worker.status == "LOADING" or SWARM_ENGINE_STATE.get("status") == "INITIALIZING"),
+        "model_name": host_orchestrator.active_model_name or (local_worker.slice_info or {}).get("model_name"),
+        "overall": {
+            "percent": ov_pct,
+            "downloaded_mb": ov_dl,
+            "total_mb": ov_tot,
+            "speed_mb_s": ov_spd,
+            "eta_seconds": ov_eta,
+            "layers_installed": ov_layers_inst,
+            "layers_total": ov_layers_tot,
+        },
+        "workers": workers_progress,
+    }
+
+
 class DeleteModelRequest(BaseModel):
     path: str
+    model_name: Optional[str] = None
 
 
 @app.post("/api/models/delete")
 def delete_model_endpoint(req: DeleteModelRequest):
-    """Safely deletes an installed model from local disk cache."""
+    """Safely deletes an installed model from local disk cache (only when inference is stopped)."""
+    if (
+        SWARM_ENGINE_STATE.get("enabled")
+        or SWARM_ENGINE_STATE.get("status") in ("RUNNING", "INITIALIZING")
+        or local_worker.status in ("BUSY", "LOADING")
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Vui lòng tắt Swarm Inference (Stop / Standby Mode) trước khi xóa mô hình.",
+        )
+
     result = delete_installed_model(req.path)
     if result.get("status") == "ERROR":
         raise HTTPException(status_code=400, detail=result.get("message"))
+
+    # Unload any cached weights / slice plan in RAM so deleted model cannot still run
+    swarm_generator.unload_model()
+    local_worker.slice_module = None
+    local_worker.slice_info = None
+    local_worker.kv_store.clear()
+    if local_worker.status != "OFFLINE":
+        local_worker.status = "IDLE"
+    if not req.model_name or host_orchestrator.active_model_name == req.model_name:
+        host_orchestrator.active_model_name = None
+        host_orchestrator.current_slice_plan = []
+
     return result
 
 
