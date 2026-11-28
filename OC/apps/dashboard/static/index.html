@@ -782,7 +782,11 @@
                         <h3 style="margin: 0;">🔑 HuggingFace &amp; Cluster API Tokens (<code>.env</code>)</h3>
                         <span class="sub-text">Saved locally on this machine (<span id="env-file-path-label">.env</span>) and applied immediately without restarting</span>
                     </div>
+                    <button class="btn-card-toggle" data-toggle-target="card-env-tokens" title="Collapse / Expand Section">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </button>
                 </div>
+                <div class="collapsible-body">
                 <div id="host-cluster-name-box" style="margin-bottom: 14px; padding: 12px; border-radius: 10px; background: rgba(56,189,248,0.06); border: 1px solid rgba(56,189,248,0.2);">
                     <label for="input-cluster-name" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 6px;">🏷️ Cluster Name</label>
                     <div style="display: flex; gap: 8px;">
@@ -814,16 +818,21 @@
                         </div>
                     </div>
                 </div>
+                </div><!-- /.collapsible-body -->
             </div>
 
             <!-- Worker Self-Settings Panel (Shown ONLY in Worker Mode) -->
-            <div class="glass-panel manage-card-item" id="card-worker-self-settings" data-card-id="card-worker-self-settings" style="display: none; margin-bottom: 18px; padding: 18px 20px;">
+            <div class="glass-panel card-collapsible manage-card-item" id="card-worker-self-settings" data-card-id="card-worker-self-settings" style="display: none; margin-bottom: 18px; padding: 18px 20px;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
                     <div>
                         <h3 style="margin: 0;">⚡ Worker Node Settings</h3>
                         <span class="sub-text">Configure your own device name and online status (only the Host can control the cluster)</span>
                     </div>
+                    <button class="btn-card-toggle" data-toggle-target="card-worker-self-settings" title="Collapse / Expand Section">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </button>
                 </div>
+                <div class="collapsible-body">
                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px;">
                     <div style="padding: 12px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);">
                         <label for="worker-self-alias-input" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 6px;">My Device Alias / Name</label>
@@ -850,14 +859,21 @@
                         <div id="worker-self-host-info" style="font-size: 0.82rem; color: var(--text-muted); line-height: 1.6;">Loading...</div>
                     </div>
                 </div>
+                </div><!-- /.collapsible-body -->
             </div>
 
             <!-- External AI Providers (Gemini / GPT / Claude) Panel (Host Mode Only) -->
-            <div class="glass-panel manage-card-item" id="card-external-providers" data-card-id="card-external-providers" style="margin-bottom: 18px; padding: 16px 20px;">
-                <div style="margin-bottom: 12px;">
-                    <h3 style="margin: 0;">☁️ External AI Model Providers (<code>.env</code>)</h3>
-                    <span class="sub-text">Attach API keys to run external cloud models (Gemini, OpenAI GPT, Anthropic Claude) directly from Model Selector</span>
+            <div class="glass-panel card-collapsible manage-card-item" id="card-external-providers" data-card-id="card-external-providers" style="margin-bottom: 18px; padding: 16px 20px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                    <div>
+                        <h3 style="margin: 0;">☁️ External AI Model Providers (<code>.env</code>)</h3>
+                        <span class="sub-text">Attach API keys to run external cloud models (Gemini, OpenAI GPT, Anthropic Claude) directly from Model Selector</span>
+                    </div>
+                    <button class="btn-card-toggle" data-toggle-target="card-external-providers" title="Collapse / Expand Section">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </button>
                 </div>
+                <div class="collapsible-body">
                 <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px;">
                     <select id="external-provider-select" style="padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.18); background: rgba(0,0,0,0.35); color: #fff; font-size: 0.85rem;">
                         <option value="gemini">Google Gemini (GEMINI_API_KEY)</option>
@@ -873,6 +889,7 @@
                     <span>OpenAI GPT: <strong id="status-openai-key">Not set</strong></span> &nbsp;|&nbsp;
                     <span>Anthropic Claude: <strong id="status-claude-key">Not set</strong></span>
                 </div>
+                </div><!-- /.collapsible-body -->
             </div>
 
             <!-- Fleet Computers Management Table / Cards -->
