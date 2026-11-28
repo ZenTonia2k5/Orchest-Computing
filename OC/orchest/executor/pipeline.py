@@ -290,10 +290,9 @@ class SwarmPipelineExecutor:
             if dtype:
                 meta["dtype"] = dtype
 
-            # If target node is the host master itself, process locally without network overhead
-            host_id = getattr(self, "host_id", "host_master")
-            if node.node_id == host_id or node.node_id == "host_master":
-                logger.info(f"Stage {i} is Host Master (in-process) -> Local layer execution ready.")
+            # If stage is already loaded in-process, skip network dispatch
+            if i in self.stage_modules:
+                logger.info(f"Stage {i} is in-process -> Local layer execution ready.")
                 continue
 
             logger.info(

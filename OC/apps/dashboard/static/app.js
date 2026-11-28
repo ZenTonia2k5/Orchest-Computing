@@ -7,7 +7,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let activeStrategy = 'auto';
     let currentClusterNodes = [];
     let currentSlicePlan = [];
-    let activeModelName = 'Qwen/Qwen2.5-0.5B-Instruct';
+    let activeModelName = '';
     let modelConfigs = {
         "Qwen/Qwen2.5-0.5B-Instruct": { num_layers: 24 },
         "Qwen/Qwen2.5-1.5B-Instruct": { num_layers: 28 },
@@ -192,7 +192,6 @@ document.addEventListener('DOMContentLoaded', () => {
         strategyRatioBtn.classList.remove('active');
         ratioConfigPanel.style.display = 'none';
         partitionLabel.innerText = 'Partition Model (Auto DP)';
-        debounceApplyPartition();
     });
 
     strategyRatioBtn.addEventListener('click', () => {
@@ -202,16 +201,14 @@ document.addEventListener('DOMContentLoaded', () => {
         ratioConfigPanel.style.display = 'block';
         partitionLabel.innerText = 'Apply Ratio Partition';
         syncRatioSlidersForNodes(true);
-        debounceApplyPartition();
     });
 
     modelSelector.addEventListener('change', () => {
         activeModelName = modelSelector.value;
-        const shortName = activeModelName.split('/').pop();
+        const shortName = activeModelName ? activeModelName.split('/').pop() : 'None';
         const chatTitle = document.getElementById('chat-active-model-title');
         if (chatTitle) chatTitle.innerText = `${shortName} Swarm Chat`;
         updateLayerAllocationPreview();
-        debounceApplyPartition();
     });
 
     function getModelTotalLayers() {
@@ -539,7 +536,14 @@ document.addEventListener('DOMContentLoaded', () => {
             const data = await res.json();
 
             if (data.model_configs) modelConfigs = data.model_configs;
-            if (data.active_model) activeModelName = data.active_model;
+            if (data.active_model) {
+                activeModelName = data.active_model;
+                const sel = document.getElementById('model-selector');
+                if (sel && sel.value !== activeModelName) {
+                    const hasOpt = Array.from(sel.options).some(o => o.value === activeModelName);
+                    if (hasOpt) sel.value = activeModelName;
+                }
+            }
             if (data.node_configs) nodeConfigs = data.node_configs;
 
             const prevCount = currentClusterNodes.length;
@@ -972,8 +976,21 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    async function applyPartitionModel(showAnimation = true) {
-        const modelName = document.getElementById('model-selector').value;
+    async function applyPartitionModel(showAnimation = true, explicit = false) {
+        const selector = document.getElementById('model-selector');
+        const modelName = selector ? selector.value : '';
+        if (!modelName) {
+            if (explicit) {
+                showToast({
+                    type: 'info',
+                    icon: 'ℹ️',
+                    title: 'Chưa chọn mô hình',
+                    message: 'Vui lòng chọn một mô hình có sẵn hoặc mô hình muốn tải trong danh sách AI Model Option.',
+                    duration: 5000
+                });
+            }
+            return;
+        }
         const totalLayers = getModelTotalLayers();
         const chatTitle = document.getElementById('chat-active-model-title');
         if (chatTitle) chatTitle.innerText = `${modelName.split('/').pop()} Swarm Chat`;
@@ -1036,9 +1053,9 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // 6. Trigger Partition Model
+    // 6. Trigger Partition Model (only installs/dispatches when user explicitly clicks Apply Partition)
     document.getElementById('btn-run-dp').addEventListener('click', () => {
-        applyPartitionModel(true);
+        applyPartitionModel(true, true);
     });
 
     // ---------------------------------------------------------
@@ -1749,6 +1766,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const updateModal = document.getElementById('modal-system-update');
     const btnCloseUpdate = document.getElementById('btn-close-update-modal');
     const btnApplyUpdate = document.getElementById('btn-apply-system-update');
+    const updateChannelSelect = document.getElementById('update-channel-select');
     const hdrVersionEl = document.getElementById('hdr-app-version');
 
     (async function loadSystemVersion() {
@@ -1761,53 +1779,66 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch (e) {}
     })();
 
+    async function runUpdateCheck() {
+        const channel = updateChannelSelect ? updateChannelSelect.value : 'stable';
+        const sub = document.getElementById('update-modal-subtitle');
+        const st = document.getElementById('update-modal-status');
+        const notes = document.getElementById('update-modal-notes');
+        sub.innerText = `Checking ${channel === 'test' ? 'Test / Pre-release' : 'Stable'} channel...`;
+        st.innerText = 'Contacting update server...';
+        notes.style.display = 'none';
+        btnApplyUpdate.style.display = 'none';
+
+        try {
+            const res = await fetch(`/api/system/update/check?channel=${encodeURIComponent(channel)}`);
+            const data = await res.json();
+            if (!res.ok) {
+                sub.innerText = 'Check Failed';
+                st.innerText = `❌ ${data.detail || 'Could not reach release server.'}`;
+                return;
+            }
+            if (data.update_available) {
+                sub.innerText = `New ${channel} version: v${data.latest_version}`;
+                st.innerHTML = `Current: <strong>v${data.current_version}</strong> → Latest (${channel}): <strong style="color:#34d399;">v${data.latest_version}</strong><br>SHA256 checksum verified on install. Your <code>models/</code> and fleet config will be preserved.`;
+                if (data.release_notes) {
+                    notes.innerText = data.release_notes;
+                    notes.style.display = 'block';
+                }
+                btnApplyUpdate.style.display = 'inline-block';
+            } else {
+                sub.innerText = `Up to date (v${data.current_version} • ${channel})`;
+                st.innerText = `✅ You are running the latest version on the ${channel} channel (v${data.current_version}).`;
+            }
+        } catch (err) {
+            sub.innerText = 'Check Error';
+            st.innerText = `❌ ${err.message}`;
+        }
+    }
+
     if (btnCloseUpdate && updateModal) {
         btnCloseUpdate.addEventListener('click', () => { updateModal.style.display = 'none'; });
+    }
+    if (updateChannelSelect) {
+        updateChannelSelect.addEventListener('change', runUpdateCheck);
     }
     if (btnCheckUpdates && updateModal) {
         btnCheckUpdates.addEventListener('click', async () => {
             updateModal.style.display = 'flex';
-            const sub = document.getElementById('update-modal-subtitle');
-            const st = document.getElementById('update-modal-status');
-            const notes = document.getElementById('update-modal-notes');
-            sub.innerText = 'Checking GitHub Releases...';
-            st.innerText = 'Contacting update server...';
-            notes.style.display = 'none';
-            btnApplyUpdate.style.display = 'none';
-
-            try {
-                const res = await fetch('/api/system/update/check');
-                const data = await res.json();
-                if (!res.ok) {
-                    sub.innerText = 'Check Failed';
-                    st.innerText = `❌ ${data.detail || 'Could not reach release server.'}`;
-                    return;
-                }
-                if (data.update_available) {
-                    sub.innerText = `New version available: v${data.latest_version}`;
-                    st.innerHTML = `Current: <strong>v${data.current_version}</strong> → Latest: <strong style="color:#34d399;">v${data.latest_version}</strong><br>SHA256 checksum verified on install. Your <code>models/</code> and fleet config will be preserved.`;
-                    if (data.release_notes) {
-                        notes.innerText = data.release_notes;
-                        notes.style.display = 'block';
-                    }
-                    btnApplyUpdate.style.display = 'inline-block';
-                } else {
-                    sub.innerText = `Up to date (v${data.current_version})`;
-                    st.innerText = `✅ You are running the latest version of Orchest Computing (v${data.current_version}).`;
-                }
-            } catch (err) {
-                sub.innerText = 'Check Error';
-                st.innerText = `❌ ${err.message}`;
-            }
+            await runUpdateCheck();
         });
     }
     if (btnApplyUpdate) {
         btnApplyUpdate.addEventListener('click', async () => {
+            const channel = updateChannelSelect ? updateChannelSelect.value : 'stable';
             const st = document.getElementById('update-modal-status');
             btnApplyUpdate.disabled = true;
             btnApplyUpdate.innerText = '⏳ Downloading & Verifying...';
             try {
-                const res = await fetch('/api/system/update/apply', { method: 'POST' });
+                const res = await fetch('/api/system/update/apply', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ channel }),
+                });
                 const data = await res.json();
                 if (!res.ok) {
                     st.innerText = `❌ Update aborted: ${data.detail || 'Unknown error'}`;
@@ -2535,6 +2566,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const data = await resp.json();
 
             const models = data.models || [];
+            syncInstalledModelsToSelector(models);
             if (hdrCountBadge) {
                 hdrCountBadge.textContent = models.length;
             }
@@ -2557,6 +2589,33 @@ document.addEventListener('DOMContentLoaded', () => {
                 `;
             }
         }
+    }
+
+    function syncInstalledModelsToSelector(models) {
+        const selector = document.getElementById('model-selector');
+        if (!selector || !Array.isArray(models)) return;
+        const readyNames = new Set(
+            models.filter(m => m && m.name && m.status === 'Ready').map(m => m.name)
+        );
+        Array.from(selector.options).forEach(opt => {
+            if (!opt.value) return;
+            const baseLabel = opt.dataset.baseLabel || opt.textContent.replace(/^✅ \[Installed\] /, '');
+            opt.dataset.baseLabel = baseLabel;
+            if (readyNames.has(opt.value)) {
+                opt.textContent = `✅ [Installed] ${baseLabel}`;
+            } else {
+                opt.textContent = baseLabel;
+            }
+        });
+        readyNames.forEach(name => {
+            const exists = Array.from(selector.options).some(o => o.value === name);
+            if (!exists) {
+                const opt = document.createElement('option');
+                opt.value = name;
+                opt.textContent = `✅ [Installed] ${name}`;
+                selector.insertBefore(opt, selector.options[1] || null);
+            }
+        });
     }
 
     function renderInstalledModels(models, baseDir) {
@@ -2853,14 +2912,27 @@ document.addEventListener('DOMContentLoaded', () => {
             try {
                 btnToggleEngine.disabled = true;
                 const targetState = !currentEngineEnabled;
-                const modelName = (document.getElementById('model-selector')?.value || activeModelName || 'Qwen/Qwen2.5-0.5B-Instruct').split('/').pop();
+                const selectedModel = document.getElementById('model-selector')?.value || activeModelName || '';
+
+                if (targetState && !selectedModel) {
+                    showToast({
+                        type: 'warn',
+                        icon: '⚠️',
+                        title: 'Chưa chọn mô hình',
+                        message: 'Vui lòng chọn một mô hình và bấm <strong>Apply Partition</strong> trước khi bấm Run!',
+                        duration: 5000
+                    });
+                    return;
+                }
+
+                const modelName = selectedModel.split('/').pop();
 
                 if (targetState) {
                     showToast({
                         type: 'info',
                         icon: '⏳',
                         title: 'Starting Swarm Inference...',
-                        message: `Đang khởi động Swarm Engine và nạp trọng số mô hình <strong>${modelName}</strong> vào bộ nhớ cụm LAN...`,
+                        message: `Đang khởi động Swarm Engine và nạp trọng số mô hình <strong>${modelName}</strong> vào bộ nhớ cụm...`,
                         duration: 4000
                     });
                 } else {
@@ -2874,15 +2946,23 @@ document.addEventListener('DOMContentLoaded', () => {
                     });
                 }
 
-                await fetch('/api/engine/toggle', {
+                const toggleRes = await fetch('/api/engine/toggle', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ enabled: targetState })
+                    body: JSON.stringify({ enabled: targetState, model_name: selectedModel || null })
                 });
-
-                if (targetState) {
-                    applyPartitionModel(true);
+                if (!toggleRes.ok) {
+                    const errData = await toggleRes.json().catch(() => ({}));
+                    showToast({
+                        type: 'warn',
+                        icon: '⚠️',
+                        title: 'Không thể khởi động Engine',
+                        message: escapeHtml(String(errData.detail || toggleRes.statusText)),
+                        duration: 6000
+                    });
+                    return;
                 }
+
                 await fetchEngineStatus();
             } catch (err) {
                 console.error('Failed to toggle engine power:', err);

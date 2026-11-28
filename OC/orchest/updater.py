@@ -32,6 +32,9 @@ GITHUB_TOKEN_ENV = "ORCHEST_GITHUB_TOKEN"
 DEFAULT_MANIFEST_URL = (
     "https://github.com/ZenTonia2k5/Orchest-Computing/releases/latest/download/version.json"
 )
+GITHUB_RELEASES_API = (
+    "https://api.github.com/repos/ZenTonia2k5/Orchest-Computing/releases?per_page=10"
+)
 
 # Paths relative to OC/ that must NEVER be overwritten during an OTA update
 PRESERVED_REL_PATHS = (
@@ -51,16 +54,26 @@ def get_current_version(version_file: str = VERSION_FILE) -> str:
         return "0.0.0"
 
 
-def parse_semver(version_str: str) -> Tuple[int, int, int]:
-    cleaned = version_str.strip().lstrip("v").split("-", 1)[0].split("+", 1)[0]
-    parts = cleaned.split(".")
+def parse_semver(version_str: str) -> Tuple[int, int, int, int, str]:
+    """
+    Parses semver so pre-releases (e.g. 1.0.1-test.1) sort before final 1.0.1,
+    and 1.0.1-test.2 sorts after 1.0.1-test.1.
+    """
+    raw = version_str.strip().lstrip("v").split("+", 1)[0]
+    if "-" in raw:
+        core, pre = raw.split("-", 1)
+        is_final = 0
+    else:
+        core, pre = raw, ""
+        is_final = 1
+    parts = core.split(".")
     nums = []
     for i in range(3):
         try:
             nums.append(int(parts[i]) if i < len(parts) else 0)
         except ValueError:
             nums.append(0)
-    return (nums[0], nums[1], nums[2])
+    return (nums[0], nums[1], nums[2], is_final, pre)
 
 
 def is_newer_version(remote_version: str, local_version: str) -> bool:
@@ -85,18 +98,33 @@ def _auth_headers() -> Dict[str, str]:
     return {}
 
 
-def get_manifest_url(override_url: Optional[str] = None) -> str:
+def get_manifest_url(override_url: Optional[str] = None, channel: str = "stable", timeout: float = 10.0) -> str:
     if override_url:
         return override_url.strip()
-    return os.environ.get(UPDATE_URL_ENV, "").strip() or DEFAULT_MANIFEST_URL
+    env_url = os.environ.get(UPDATE_URL_ENV, "").strip()
+    if env_url:
+        return env_url
+    if channel == "test":
+        r = requests.get(GITHUB_RELEASES_API, headers=_auth_headers(), timeout=timeout)
+        r.raise_for_status()
+        releases = r.json()
+        for rel in releases:
+            if rel.get("draft"):
+                continue
+            for asset in rel.get("assets", []):
+                if asset.get("name") == "version.json" and asset.get("browser_download_url"):
+                    return asset["browser_download_url"]
+        raise RuntimeError("No test/pre-release build with version.json found on GitHub Releases.")
+    return DEFAULT_MANIFEST_URL
 
 
 def check_for_updates(
     manifest_url: Optional[str] = None,
     timeout: float = 10.0,
     version_file: str = VERSION_FILE,
+    channel: str = "stable",
 ) -> Dict[str, Any]:
-    url = get_manifest_url(manifest_url)
+    url = get_manifest_url(manifest_url, channel=channel, timeout=timeout)
     current = get_current_version(version_file)
     resp = requests.get(url, headers=_auth_headers(), timeout=timeout)
     resp.raise_for_status()
@@ -104,6 +132,7 @@ def check_for_updates(
 
     latest = str(manifest.get("version", "0.0.0")).lstrip("v")
     return {
+        "channel": channel,
         "current_version": current,
         "latest_version": latest,
         "update_available": is_newer_version(latest, current),
@@ -151,13 +180,19 @@ def apply_update(
     app_dir: str = OC_ROOT,
     install_deps: bool = True,
     timeout: float = 60.0,
+    channel: str = "stable",
 ) -> Dict[str, Any]:
     """
     Downloads and verifies the latest release archive, overlays updated files onto
     `app_dir` while preserving user data (`models/`, `certs/`, `cluster_nodes_config.json`),
     and updates Python dependencies only if `requirements.txt` changed.
     """
-    info = check_for_updates(manifest_url=manifest_url, timeout=timeout, version_file=os.path.join(app_dir, "VERSION"))
+    info = check_for_updates(
+        manifest_url=manifest_url,
+        timeout=timeout,
+        version_file=os.path.join(app_dir, "VERSION"),
+        channel=channel,
+    )
     if not info["update_available"]:
         return {
             "updated": False,

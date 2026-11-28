@@ -181,6 +181,7 @@ class NodePingRequest(BaseModel):
 
 class EngineToggleRequest(BaseModel):
     enabled: bool
+    model_name: Optional[str] = None
 
 
 SWARM_ENGINE_STATE = {
@@ -206,16 +207,8 @@ def startup_event():
     except Exception as e:
         print(f"Local worker start notice: {e}")
 
-    try:
-        cfg = MODEL_CONFIGS.get("Qwen/Qwen2.5-0.5B-Instruct", {"num_layers": 24, "hidden_size": 896, "intermediate_size": 4864})
-        host_orchestrator.plan_model_slicing(
-            "Qwen/Qwen2.5-0.5B-Instruct",
-            num_layers=cfg["num_layers"],
-            hidden_size=cfg["hidden_size"],
-            intermediate_size=cfg["intermediate_size"],
-        )
-    except Exception as e:
-        pass
+    # Do not auto-select or pre-download any default model at startup;
+    # users explicitly pick a model in the Dashboard before partitioning/loading.
 
     # Background periodic auto-benchmark runner (runs on startup, and every 5 mins when inference engine is in Standby)
     def _bg_periodic_benchmark_loop():
@@ -314,7 +307,7 @@ def get_cluster_status():
         "host_version": host_ver,
         "node_count": len(nodes),
         "active_nodes_count": len([n for n in nodes if getattr(n, "enabled", True)]),
-        "active_model": host_orchestrator.active_model_name or "Qwen/Qwen2.5-0.5B-Instruct",
+        "active_model": host_orchestrator.active_model_name,
         "model_configs": MODEL_CONFIGS,
         "nodes": nodes_payload,
         "node_configs": host_orchestrator.node_configs,
@@ -627,18 +620,27 @@ def system_version():
     return {"version": get_current_version()}
 
 
+class UpdateApplyRequest(BaseModel):
+    channel: str = "stable"
+
+
 @app.get("/api/system/update/check")
-def system_update_check():
+def system_update_check(channel: str = "stable"):
+    if channel not in ("stable", "test"):
+        raise HTTPException(status_code=400, detail="channel must be 'stable' or 'test'")
     try:
-        return check_for_updates()
+        return check_for_updates(channel=channel)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Update check failed: {e}")
 
 
 @app.post("/api/system/update/apply")
-def system_update_apply():
+def system_update_apply(req: Optional[UpdateApplyRequest] = None):
+    channel = req.channel if req else "stable"
+    if channel not in ("stable", "test"):
+        raise HTTPException(status_code=400, detail="channel must be 'stable' or 'test'")
     try:
-        result = apply_update(install_deps=True)
+        result = apply_update(install_deps=True, channel=channel)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Update failed: {e}")
     if result.get("restart_required"):
@@ -722,6 +724,8 @@ def clear_worker_history():
 
 @app.post("/api/partition")
 def trigger_partition(req: PartitionRequest):
+    if not req.model_name or not req.model_name.strip():
+        raise HTTPException(status_code=400, detail="Vui lòng chọn mô hình (AI Model Option) trước khi phân mảnh.")
     cfg = MODEL_CONFIGS.get(req.model_name, {"num_layers": 24, "hidden_size": 896, "intermediate_size": 4864, "num_heads": 14, "num_kv_heads": 2})
     num_layers = req.num_layers or cfg["num_layers"]
     hidden_size = req.hidden_size or cfg["hidden_size"]
@@ -1003,15 +1007,32 @@ def get_engine_status():
 
 @app.post("/api/engine/toggle")
 def toggle_engine(req: EngineToggleRequest):
+    target_model = (req.model_name or "").strip() or host_orchestrator.active_model_name
+    if req.enabled and not target_model:
+        raise HTTPException(
+            status_code=400,
+            detail="No model selected yet. Please select a model and click Apply Partition before starting Swarm Inference.",
+        )
     SWARM_ENGINE_STATE["enabled"] = req.enabled
     if req.enabled:
         SWARM_ENGINE_STATE["status"] = "INITIALIZING"
         def _warmup_worker():
             try:
-                model_name = host_orchestrator.active_model_name or "Qwen/Qwen2.5-0.5B-Instruct"
-                swarm_generator.warmup_model(model_name)
-                if host_orchestrator.current_slice_plan:
+                if (
+                    not host_orchestrator.current_slice_plan
+                    or host_orchestrator.active_model_name != target_model
+                ):
+                    cfg_m = MODEL_CONFIGS.get(target_model, {})
+                    host_orchestrator.plan_model_slicing(
+                        model_name=target_model,
+                        num_layers=cfg_m.get("num_layers"),
+                        hidden_size=cfg_m.get("hidden_size"),
+                        intermediate_size=cfg_m.get("intermediate_size"),
+                        num_heads=cfg_m.get("num_heads"),
+                        num_kv_heads=cfg_m.get("num_kv_heads"),
+                    )
                     host_orchestrator.deploy_slice_plan()
+                swarm_generator.warmup_model(target_model)
                 SWARM_ENGINE_STATE["status"] = "RUNNING"
             except Exception as e:
                 print(f"Warmup error: {e}")
