@@ -61,6 +61,7 @@ class HostOrchestrator:
         self.worker_ports: Dict[str, int] = {}
         self.worker_modes: Dict[str, str] = {}  # node_id -> "lan" | "direct" | "reverse_tunnel"
         self.worker_versions: Dict[str, str] = {}
+        self.cluster_name: str = "Orchest Swarm Cluster"
         self.node_configs: Dict[str, Dict[str, Any]] = self._load_node_configs()
         self.current_slice_plan: List[SliceAssignment] = []
         self.active_model_name: Optional[str] = None
@@ -105,7 +106,10 @@ class HostOrchestrator:
         if os.path.exists(self.config_path):
             try:
                 with open(self.config_path, "r", encoding="utf-8") as f:
-                    return json.load(f).get("nodes", {})
+                    raw = json.load(f)
+                    if raw.get("cluster_name"):
+                        self.cluster_name = str(raw["cluster_name"])
+                    return raw.get("nodes", {})
             except Exception as e:
                 logger.warning(f"Failed to load node configs from {self.config_path}: {e}")
         return {}
@@ -113,9 +117,15 @@ class HostOrchestrator:
     def _save_node_configs(self):
         try:
             with open(self.config_path, "w", encoding="utf-8") as f:
-                json.dump({"nodes": self.node_configs}, f, indent=2)
+                json.dump({"cluster_name": self.cluster_name, "nodes": self.node_configs}, f, indent=2)
         except Exception as e:
             logger.warning(f"Failed to save node configs to {self.config_path}: {e}")
+
+    def set_cluster_name(self, name: str) -> str:
+        clean = (name or "").strip() or "Orchest Swarm Cluster"
+        self.cluster_name = clean
+        self._save_node_configs()
+        return self.cluster_name
 
     def update_node_config(
         self, node_id: str, alias: Optional[str] = None, enabled: Optional[bool] = None
@@ -298,6 +308,7 @@ class HostOrchestrator:
                         "type": "HOST_BEACON",
                         "host_id": self.node_id,
                         "host_ip": host_ip,
+                        "cluster_name": self.cluster_name,
                         "dashboard_port": 8000,
                         "transport": self.transport_type,
                         "timestamp": time.time()

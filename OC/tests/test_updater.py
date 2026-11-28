@@ -210,8 +210,10 @@ def test_prerelease_semver_ordering():
     assert updater.is_newer_version("1.0.1-test.2", "1.0.1") is False
 
 
-def test_test_channel_discovers_prerelease_manifest(monkeypatch, release_http_server):
+def test_test_channel_discovers_prerelease_manifest(monkeypatch, release_http_server, tmp_path):
     serve_dir, base_url = release_http_server
+    vfile = tmp_path / "VERSION"
+    vfile.write_text("1.0.0\n", encoding="utf-8")
     manifest = {
         "version": "1.0.1-test.1",
         "download_url": f"{base_url}/orchest-v1.0.1-test.1.tar.gz",
@@ -244,7 +246,7 @@ def test_test_channel_discovers_prerelease_manifest(monkeypatch, release_http_se
         return real_get(url, *args, **kwargs)
 
     monkeypatch.setattr(updater.requests, "get", _mock_get)
-    info = updater.check_for_updates(channel="test")
+    info = updater.check_for_updates(channel="test", version_file=str(vfile))
     assert info["channel"] == "test"
     assert info["latest_version"] == "1.0.1-test.1"
     assert info["update_available"] is True

@@ -39,3 +39,41 @@ def test_env_store_saves_masks_and_loads_tokens(tmp_path, monkeypatch):
     assert st2["hf_token_set"] is False
     assert os.environ.get("HF_TOKEN") is None
 
+    # External AI provider keys (Gemini / OpenAI / Claude)
+    st3 = env_store.save_env_tokens(
+        gemini_key="AIzaSyFakeGeminiKey1234",
+        openai_key="sk-proj-FakeOpenAIKey5678",
+        claude_key="sk-ant-FakeClaudeKey9012",
+    )
+    assert st3["gemini_key_set"] is True
+    assert st3["openai_key_set"] is True
+    assert st3["claude_key_set"] is True
+    assert st3["gemini_key_masked"] == "AIza••••1234"
+
+    st4 = env_store.save_env_tokens(clear_gemini=True)
+    assert st4["gemini_key_set"] is False
+    assert st4["openai_key_set"] is True
+
+
+def test_cluster_name_and_external_provider_dispatch(tmp_path, monkeypatch):
+    from apps.dashboard import server as dash_server
+
+    cfg_path = tmp_path / "cluster.json"
+    monkeypatch.setattr(dash_server.host_orchestrator, "config_path", str(cfg_path))
+    saved = dash_server.host_orchestrator.set_cluster_name("HCMUT AI Lab Cluster")
+    assert saved == "HCMUT AI Lab Cluster"
+    assert dash_server.get_cluster_status()["cluster_name"] == "HCMUT AI Lab Cluster"
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaFakeTestKey")
+
+    class _FakeResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"candidates": [{"content": {"parts": [{"text": "Hello from Gemini!"}]}}]}
+
+    monkeypatch.setattr(dash_server.requests, "post", lambda *a, **kw: _FakeResp())
+    out = dash_server._call_external_provider("external/gemini-2.5-flash", "Hi")
+    assert out == "Hello from Gemini!"
+

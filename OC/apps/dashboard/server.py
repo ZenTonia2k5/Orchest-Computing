@@ -308,6 +308,7 @@ def get_cluster_status():
 
     return {
         "host_version": host_ver,
+        "cluster_name": host_orchestrator.cluster_name,
         "node_count": len(nodes),
         "active_nodes_count": len([n for n in nodes if getattr(n, "enabled", True)]),
         "active_model": host_orchestrator.active_model_name,
@@ -416,6 +417,16 @@ class ManualRemoteNodeRequest(BaseModel):
     estimated_tflops: float = 20.0
 
 
+class ClusterSettingsRequest(BaseModel):
+    cluster_name: str
+
+
+@app.post("/api/cluster/settings")
+def update_cluster_settings(req: ClusterSettingsRequest):
+    name = host_orchestrator.set_cluster_name(req.cluster_name)
+    return {"status": "SUCCESS", "cluster_name": name}
+
+
 @app.post("/api/cluster/register")
 def register_remote_worker(req: RemoteWorkerRegisterRequest):
     try:
@@ -431,6 +442,7 @@ def register_remote_worker(req: RemoteWorkerRegisterRequest):
     )
     if res.get("status") == "REJECTED":
         raise HTTPException(status_code=403, detail=res.get("reason", "Rejected"))
+    res["cluster_name"] = host_orchestrator.cluster_name
     return res
 
 
@@ -654,8 +666,14 @@ def system_update_apply(req: Optional[UpdateApplyRequest] = None):
 class EnvTokensRequest(BaseModel):
     hf_token: Optional[str] = None
     dashboard_token: Optional[str] = None
+    gemini_key: Optional[str] = None
+    openai_key: Optional[str] = None
+    claude_key: Optional[str] = None
     clear_hf: bool = False
     clear_dashboard: bool = False
+    clear_gemini: bool = False
+    clear_openai: bool = False
+    clear_claude: bool = False
 
 
 @app.get("/api/system/env_tokens")
@@ -669,8 +687,14 @@ def system_save_env_tokens(req: EnvTokensRequest):
         return save_env_tokens(
             hf_token=req.hf_token,
             dashboard_token=req.dashboard_token,
+            gemini_key=req.gemini_key,
+            openai_key=req.openai_key,
+            claude_key=req.claude_key,
             clear_hf=req.clear_hf,
             clear_dashboard=req.clear_dashboard,
+            clear_gemini=req.clear_gemini,
+            clear_openai=req.clear_openai,
+            clear_claude=req.clear_claude,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -750,10 +774,85 @@ def clear_worker_history():
 # Slicing & Swarm Generation APIs
 # ---------------------------------------------------------
 
+def _call_external_provider(model_name: str, prompt: str, max_tokens: int = 1024, temperature: float = 0.7) -> str:
+    """Calls Gemini, OpenAI (GPT), or Anthropic (Claude) REST APIs when an external/* model is selected."""
+    model_id = model_name.split("/", 1)[1] if "/" in model_name else model_name
+    low = model_id.lower()
+
+    if "gemini" in low:
+        api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError("GEMINI_API_KEY is not configured. Add it in Manage Fleet -> External AI Providers.")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={api_key}"
+        r = requests.post(
+            url,
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"maxOutputTokens": max_tokens, "temperature": temperature},
+            },
+            timeout=60.0,
+        )
+        r.raise_for_status()
+        data = r.json()
+        return data["candidates"][0]["content"]["parts"][0]["text"]
+
+    if "claude" in low:
+        api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError("ANTHROPIC_API_KEY is not configured. Add it in Manage Fleet -> External AI Providers.")
+        r = requests.post(
+            "https://api.anthropic.com/v1/messages",
+            headers={
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+            },
+            json={
+                "model": model_id,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+                "messages": [{"role": "user", "content": prompt}],
+            },
+            timeout=60.0,
+        )
+        r.raise_for_status()
+        return r.json()["content"][0]["text"]
+
+    # Default: OpenAI / GPT-compatible
+    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("OPENAI_API_KEY is not configured. Add it in Manage Fleet -> External AI Providers.")
+    r = requests.post(
+        "https://api.openai.com/v1/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        json={
+            "model": model_id,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "messages": [{"role": "user", "content": prompt}],
+        },
+        timeout=60.0,
+    )
+    r.raise_for_status()
+    return r.json()["choices"][0]["message"]["content"]
+
+
 @app.post("/api/partition")
 def trigger_partition(req: PartitionRequest):
     if not req.model_name or not req.model_name.strip():
         raise HTTPException(status_code=400, detail="Vui lòng chọn mô hình (AI Model Option) trước khi phân mảnh.")
+    if req.model_name.startswith("external/"):
+        host_orchestrator.active_model_name = req.model_name
+        host_orchestrator.current_slice_plan = []
+        return {
+            "status": "SUCCESS",
+            "model_name": req.model_name,
+            "num_layers": 0,
+            "partition_mode": "external_api",
+            "alpha": None,
+            "plan_info": {"solver": "external_cloud_api", "model_name": req.model_name},
+            "slice_plan": [],
+        }
     cfg = MODEL_CONFIGS.get(req.model_name, {"num_layers": 24, "hidden_size": 896, "intermediate_size": 4864, "num_heads": 14, "num_kv_heads": 2})
     num_layers = req.num_layers or cfg["num_layers"]
     hidden_size = req.hidden_size or cfg["hidden_size"]
@@ -901,9 +1000,10 @@ def send_chat_message(req: ChatSendRequest):
             return StreamingResponse(_err_stream(), media_type="text/event-stream")
 
     # Host Master executes Swarm Inference and updates shared chat
+    active_m = host_orchestrator.active_model_name or ""
     SWARM_ENGINE_STATE["enabled"] = True
     SWARM_ENGINE_STATE["status"] = "RUNNING"
-    if not host_orchestrator.current_slice_plan:
+    if not active_m.startswith("external/") and not host_orchestrator.current_slice_plan:
         host_orchestrator.plan_model_slicing("Qwen/Qwen2.5-0.5B-Instruct")
         host_orchestrator.deploy_slice_plan()
 
@@ -940,6 +1040,19 @@ def send_chat_message(req: ChatSendRequest):
 
     def _chat_stream_generator():
         try:
+            if (host_orchestrator.active_model_name or "").startswith("external/"):
+                text = _call_external_provider(
+                    host_orchestrator.active_model_name,
+                    prompt=req.prompt,
+                    max_tokens=req.max_tokens,
+                    temperature=req.temperature,
+                )
+                asst_msg["content"] = text
+                asst_msg["streaming"] = False
+                yield f"data: {json.dumps({'token': text, 'msg_id': asst_msg_id})}\n\n"
+                yield "data: [DONE]\n\n"
+                return
+
             stream = swarm_generator.generate_stream(
                 prompt=req.prompt,
                 max_new_tokens=req.max_tokens,
@@ -1046,6 +1159,11 @@ def toggle_engine(req: EngineToggleRequest):
         SWARM_ENGINE_STATE["status"] = "INITIALIZING"
         def _warmup_worker():
             try:
+                if target_model.startswith("external/"):
+                    host_orchestrator.active_model_name = target_model
+                    host_orchestrator.current_slice_plan = []
+                    SWARM_ENGINE_STATE["status"] = "RUNNING"
+                    return
                 if (
                     not host_orchestrator.current_slice_plan
                     or host_orchestrator.active_model_name != target_model

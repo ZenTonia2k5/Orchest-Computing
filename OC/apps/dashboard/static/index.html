@@ -50,16 +50,16 @@
             </div>
 
             <div class="header-status">
-                <button class="btn-installed-models-hdr" id="btn-hdr-check-updates" title="Check for OTA software updates">
-                    <span>🔄 Check for Updates</span>
-                    <span class="installed-models-count-badge" id="hdr-app-version">v1.0.0</span>
-                </button>
                 <button class="btn-installed-models-hdr" id="btn-hdr-installed-models" title="View Installed Models (Name, Layers, Version, Time, Size)">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
                     <span>Installed Models</span>
                     <span class="installed-models-count-badge" id="hdr-installed-models-count">0</span>
                 </button>
                 <span class="status-badge" id="header-status-badge">Scanning LAN...</span>
+                <button class="btn-installed-models-hdr" id="btn-hdr-check-updates" title="Check for OTA software updates" style="padding: 6px 10px;">
+                    <span>🔄</span>
+                    <span class="installed-models-count-badge" id="hdr-app-version">v1.0.0</span>
+                </button>
             </div>
         </header>
 
@@ -221,6 +221,13 @@
                                         <option value="Qwen/Qwen2.5-20B-Instruct">Qwen2.5-20B-Instruct (20B Heavy Swarm - 40 Layers)</option>
                                         <option value="google/gemma-2-27b-it">Gemma-2-27B-IT (27B Ultra Swarm - 46 Layers)</option>
                                         <option value="Qwen/Qwen2.5-32B-Instruct">Qwen2.5-32B-Instruct (32B Flagship Swarm - 64 Layers)</option>
+                                        <optgroup label="☁️ External Cloud API Models (Requires API Key in Manage Fleet)">
+                                            <option value="external/gemini-2.5-flash">Google Gemini 2.5 Flash (API)</option>
+                                            <option value="external/gemini-2.5-pro">Google Gemini 2.5 Pro (API)</option>
+                                            <option value="external/gpt-4o">OpenAI GPT-4o (API)</option>
+                                            <option value="external/gpt-4o-mini">OpenAI GPT-4o Mini (API)</option>
+                                            <option value="external/claude-3-5-sonnet-latest">Anthropic Claude 3.5 Sonnet (API)</option>
+                                        </optgroup>
                                     </select>
                                 </div>
 
@@ -748,7 +755,13 @@
                         <h3 style="margin: 0;">🔑 HuggingFace &amp; Cluster API Tokens (<code>.env</code>)</h3>
                         <span class="sub-text">Saved locally on this machine (<span id="env-file-path-label">.env</span>) and applied immediately without restarting</span>
                     </div>
-                    <button class="btn btn-secondary" id="btn-back-from-manage" style="padding: 6px 12px; font-size: 0.84rem;">← Back to Mode</button>
+                </div>
+                <div id="host-cluster-name-box" style="margin-bottom: 14px; padding: 12px; border-radius: 10px; background: rgba(56,189,248,0.06); border: 1px solid rgba(56,189,248,0.2);">
+                    <label for="input-cluster-name" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 6px;">🏷️ Cluster Name</label>
+                    <div style="display: flex; gap: 8px;">
+                        <input type="text" id="input-cluster-name" placeholder="Orchest Swarm Cluster" style="flex: 1; padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: #fff; font-size: 0.85rem;">
+                        <button class="btn btn-primary" id="btn-save-cluster-name" style="padding: 6px 14px; font-size: 0.82rem;">Save Name</button>
+                    </div>
                 </div>
                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px;">
                     <div style="padding: 12px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);">
@@ -799,6 +812,39 @@
                         </div>
                         <button class="btn btn-primary" id="btn-toggle-worker-self-status" style="padding: 8px 16px; font-size: 0.84rem;">Toggle Online/Offline</button>
                     </div>
+                </div>
+                <div id="worker-self-specs-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 14px;">
+                    <div style="padding: 12px; border-radius: 10px; background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.08);">
+                        <div style="font-weight: 600; font-size: 0.86rem; margin-bottom: 6px; color: var(--accent-cyan);">💻 My Hardware Specs</div>
+                        <div id="worker-self-hw-info" style="font-size: 0.82rem; color: var(--text-muted); line-height: 1.6;">Loading...</div>
+                    </div>
+                    <div style="padding: 12px; border-radius: 10px; background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.08);">
+                        <div style="font-weight: 600; font-size: 0.86rem; margin-bottom: 6px; color: var(--accent-emerald);">👑 Connected Host &amp; Cluster</div>
+                        <div id="worker-self-host-info" style="font-size: 0.82rem; color: var(--text-muted); line-height: 1.6;">Loading...</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- External AI Providers (Gemini / GPT / Claude) Panel (Host Mode Only) -->
+            <div class="glass-panel" id="card-external-providers" style="margin-bottom: 18px; padding: 16px 20px;">
+                <div style="margin-bottom: 12px;">
+                    <h3 style="margin: 0;">☁️ External AI Model Providers (<code>.env</code>)</h3>
+                    <span class="sub-text">Attach API keys to run external cloud models (Gemini, OpenAI GPT, Anthropic Claude) directly from Model Selector</span>
+                </div>
+                <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px;">
+                    <select id="external-provider-select" style="padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.18); background: rgba(0,0,0,0.35); color: #fff; font-size: 0.85rem;">
+                        <option value="gemini">Google Gemini (GEMINI_API_KEY)</option>
+                        <option value="openai">OpenAI GPT (OPENAI_API_KEY)</option>
+                        <option value="claude">Anthropic Claude (ANTHROPIC_API_KEY)</option>
+                    </select>
+                    <input type="password" id="input-external-provider-key" placeholder="Paste provider API key..." style="flex: 1; min-width: 220px; padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: #fff; font-size: 0.85rem;">
+                    <button class="btn btn-primary" id="btn-save-external-provider" style="padding: 7px 14px; font-size: 0.82rem;">Save Key</button>
+                    <button class="btn btn-secondary" id="btn-clear-external-provider" style="padding: 7px 12px; font-size: 0.82rem;" title="Remove selected provider key">Clear</button>
+                </div>
+                <div id="external-providers-status-badges" style="display: flex; flex-wrap: wrap; gap: 10px; font-size: 0.8rem; color: var(--text-muted);">
+                    <span>Gemini: <strong id="status-gemini-key">Not set</strong></span> &nbsp;|&nbsp;
+                    <span>OpenAI GPT: <strong id="status-openai-key">Not set</strong></span> &nbsp;|&nbsp;
+                    <span>Anthropic Claude: <strong id="status-claude-key">Not set</strong></span>
                 </div>
             </div>
 

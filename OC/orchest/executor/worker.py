@@ -99,6 +99,7 @@ class WorkerNode:
         self.connected_host_ip: Optional[str] = None
         self.connected_host_id: Optional[str] = None
         self.connected_host_port: int = 8000
+        self.connected_cluster_name: Optional[str] = None
 
         # Connection authorization & history logs
         self.pending_requests: List[Dict[str, Any]] = []
@@ -123,6 +124,7 @@ class WorkerNode:
             "host_id": h_id or "host_master",
             "host_ip": h_ip or "127.0.0.1",
             "dashboard_port": h_port,
+            "cluster_name": self.connected_cluster_name or "Orchest Swarm Cluster",
             "is_remote": is_remote,
         }
 
@@ -147,6 +149,8 @@ class WorkerNode:
                     self.connected_host_ip = h_ip
                     self.connected_host_id = payload.get("host_id", "host_master")
                     self.connected_host_port = payload.get("dashboard_port", 8000)
+                if payload.get("cluster_name"):
+                    self.connected_cluster_name = payload.get("cluster_name")
                 
             self.discovery_service.on_host_beacon_received = _on_host_beacon
             self.discovery_service.start_beacon_listener()
@@ -218,6 +222,12 @@ class WorkerNode:
                         verify=self.ssl_verify,
                     )
                     if r.status_code == 200:
+                        try:
+                            resp_data = r.json()
+                            if resp_data.get("cluster_name"):
+                                self.connected_cluster_name = resp_data["cluster_name"]
+                        except Exception:
+                            pass
                         if not registered:
                             logger.info(f"Registered with remote Host at {self.host_url} (mode={mode}).")
                         registered = True

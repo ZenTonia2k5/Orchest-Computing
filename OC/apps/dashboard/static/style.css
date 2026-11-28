@@ -242,11 +242,11 @@ html, body {
     box-shadow: 0 4px 18px rgba(16, 185, 129, 0.3);
 }
 
-.mode-toggle-pill:hover .mode-current-label {
+.mode-toggle-pill:not(.in-manage):hover .mode-current-label {
     transform: translateY(-7px) scale(0.84);
 }
 
-.mode-toggle-pill:hover .mode-hover-hint {
+.mode-toggle-pill:not(.in-manage):hover .mode-hover-hint {
     opacity: 0.95;
     transform: translateY(8px);
 }

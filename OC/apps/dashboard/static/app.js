@@ -83,7 +83,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const modeCurrentLabel = document.getElementById('mode-current-label');
     const modeHoverHint = document.getElementById('mode-hover-hint');
     const btnManage = document.getElementById('btn-mode-manage');
-    const btnBackFromManage = document.getElementById('btn-back-from-manage');
 
     const viewHost = document.getElementById('view-host');
     const viewWorker = document.getElementById('view-worker');
@@ -100,14 +99,12 @@ document.addEventListener('DOMContentLoaded', () => {
             btnModeToggle.setAttribute('data-mode', 'host');
             if (modeCurrentLabel) modeCurrentLabel.innerText = '👑 Host Mode';
             if (modeHoverHint) modeHoverHint.innerText = '⇄ Switch to Worker Mode';
-            if (btnBackFromManage) btnBackFromManage.innerText = '← Back to Host Mode';
         } else {
             btnModeToggle.classList.add('is-worker');
             btnModeToggle.classList.remove('is-host');
             btnModeToggle.setAttribute('data-mode', 'worker');
             if (modeCurrentLabel) modeCurrentLabel.innerText = '⚡ Worker Mode';
             if (modeHoverHint) modeHoverHint.innerText = '⇄ Switch to Host Mode';
-            if (btnBackFromManage) btnBackFromManage.innerText = '← Back to Worker Mode';
         }
     }
 
@@ -121,6 +118,7 @@ document.addEventListener('DOMContentLoaded', () => {
         activeView = target;
 
         updateModeToggleVisuals();
+        if (btnModeToggle) btnModeToggle.classList.toggle('in-manage', target === 'manage');
         if (btnManage) btnManage.classList.toggle('active', target === 'manage');
         [viewHost, viewWorker, viewManage].forEach(v => v && v.classList.remove('active'));
 
@@ -139,9 +137,13 @@ document.addEventListener('DOMContentLoaded', () => {
             const cardFleet = document.getElementById('card-fleet');
             const cardWorkerSelf = document.getElementById('card-worker-self-settings');
             const dashTokenBox = document.getElementById('dash-token-box');
+            const clusterNameBox = document.getElementById('host-cluster-name-box');
+            const extProvCard = document.getElementById('card-external-providers');
             if (fleetOverview) fleetOverview.style.display = isHostMode ? 'flex' : 'none';
             if (cardFleet) cardFleet.style.display = isHostMode ? 'block' : 'none';
             if (dashTokenBox) dashTokenBox.style.display = isHostMode ? 'block' : 'none';
+            if (clusterNameBox) clusterNameBox.style.display = isHostMode ? 'block' : 'none';
+            if (extProvCard) extProvCard.style.display = isHostMode ? 'block' : 'none';
             if (cardWorkerSelf) cardWorkerSelf.style.display = isHostMode ? 'none' : 'block';
             if (isHostMode) {
                 renderFleetManagement();
@@ -155,9 +157,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnModeToggle) {
         btnModeToggle.addEventListener('click', () => {
             if (activeView === 'manage') {
-                // Clicking toggle while in Manage Fleet switches to the other mode and exits Manage Fleet
-                const nextMode = currentMainMode === 'host' ? 'worker' : 'host';
-                switchView(nextMode);
+                // While in Manage Fleet, clicking the mode pill returns to the active mode without switching
+                switchView(currentMainMode);
             } else {
                 const nextMode = currentMainMode === 'host' ? 'worker' : 'host';
                 switchView(nextMode);
@@ -172,9 +173,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 switchView('manage');
             }
         });
-    }
-    if (btnBackFromManage) {
-        btnBackFromManage.addEventListener('click', () => switchView(currentMainMode));
     }
 
     // Restore saved main mode preference (never auto-opens manage subpage)
@@ -198,6 +196,21 @@ document.addEventListener('DOMContentLoaded', () => {
             if (dashEl) {
                 dashEl.innerText = d.dashboard_token_set ? `✅ Set (${d.dashboard_token_masked})` : 'Not set';
                 dashEl.style.color = d.dashboard_token_set ? '#34d399' : 'var(--text-muted)';
+            }
+            const gemEl = document.getElementById('status-gemini-key');
+            const oaiEl = document.getElementById('status-openai-key');
+            const claudeEl = document.getElementById('status-claude-key');
+            if (gemEl) {
+                gemEl.innerText = d.gemini_key_set ? `✅ ${d.gemini_key_masked}` : 'Not set';
+                gemEl.style.color = d.gemini_key_set ? '#34d399' : 'var(--text-muted)';
+            }
+            if (oaiEl) {
+                oaiEl.innerText = d.openai_key_set ? `✅ ${d.openai_key_masked}` : 'Not set';
+                oaiEl.style.color = d.openai_key_set ? '#34d399' : 'var(--text-muted)';
+            }
+            if (claudeEl) {
+                claudeEl.innerText = d.claude_key_set ? `✅ ${d.claude_key_masked}` : 'Not set';
+                claudeEl.style.color = d.claude_key_set ? '#34d399' : 'var(--text-muted)';
             }
         } catch (e) {}
     }
@@ -236,6 +249,43 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     document.getElementById('btn-clear-dash-token')?.addEventListener('click', () => postEnvTokenUpdate({ clear_dashboard: true }));
 
+    document.getElementById('btn-save-cluster-name')?.addEventListener('click', async () => {
+        const inp = document.getElementById('input-cluster-name');
+        const name = inp ? inp.value.trim() : '';
+        if (!name) return;
+        const res = await fetch('/api/cluster/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cluster_name: name }),
+        });
+        if (res.ok) {
+            showToast({ type: 'success', icon: '🏷️', title: 'Cluster Name Saved', message: `Cluster renamed to <strong>${escapeHtml(name)}</strong>`, duration: 4000 });
+            fetchCluster();
+        }
+    });
+
+    document.getElementById('btn-save-external-provider')?.addEventListener('click', () => {
+        const prov = document.getElementById('external-provider-select')?.value;
+        const inp = document.getElementById('input-external-provider-key');
+        const val = inp ? inp.value.trim() : '';
+        if (!val) return;
+        const payload = {};
+        if (prov === 'gemini') payload.gemini_key = val;
+        else if (prov === 'openai') payload.openai_key = val;
+        else if (prov === 'claude') payload.claude_key = val;
+        postEnvTokenUpdate(payload);
+        inp.value = '';
+    });
+
+    document.getElementById('btn-clear-external-provider')?.addEventListener('click', () => {
+        const prov = document.getElementById('external-provider-select')?.value;
+        const payload = {};
+        if (prov === 'gemini') payload.clear_gemini = true;
+        else if (prov === 'openai') payload.clear_openai = true;
+        else if (prov === 'claude') payload.clear_claude = true;
+        postEnvTokenUpdate(payload);
+    });
+
     async function refreshWorkerSelfSettings() {
         try {
             const res = await fetch('/api/worker/status');
@@ -244,6 +294,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const aliasInp = document.getElementById('worker-self-alias-input');
             const statusLbl = document.getElementById('worker-self-status-label');
             const toggleBtn = document.getElementById('btn-toggle-worker-self-status');
+            const hwInfoEl = document.getElementById('worker-self-hw-info');
+            const hostInfoEl = document.getElementById('worker-self-host-info');
             if (aliasInp && !aliasInp.value) {
                 aliasInp.value = d.alias || d.node_id || '';
                 aliasInp.dataset.nodeId = d.node_id || '';
@@ -257,6 +309,26 @@ document.addEventListener('DOMContentLoaded', () => {
             if (toggleBtn) {
                 toggleBtn.innerText = online ? 'Go Offline' : 'Go Online';
                 toggleBtn.dataset.nextAction = online ? 'stop' : 'start';
+            }
+            if (hwInfoEl) {
+                const gpu = (d.gpus && d.gpus.length > 0) ? d.gpus[0] : null;
+                const gpuTxt = gpu ? `${gpu.name} (${gpu.vram_free_mb}/${gpu.vram_total_mb} MB • ${gpu.estimated_tflops} TFLOPs)` : 'CPU Only';
+                hwInfoEl.innerHTML = `
+                    <div><strong>Node ID:</strong> <span class="mono">${escapeHtml(d.node_id || '')}</span></div>
+                    <div><strong>Address:</strong> ${escapeHtml(d.ip_address || '')}:${d.tcp_port || 5555}</div>
+                    <div><strong>OS / CPU:</strong> ${escapeHtml(d.os_system || '')} • ${escapeHtml(d.cpu_model || '')} (${d.cpu_cores_logical || 0} threads)</div>
+                    <div><strong>RAM:</strong> ${Math.round(d.ram_available_mb || 0)} / ${Math.round(d.ram_total_mb || 0)} MB free</div>
+                    <div><strong>Accelerator:</strong> ${escapeHtml(gpuTxt)}</div>
+                `;
+            }
+            if (hostInfoEl) {
+                const ch = d.connected_host || {};
+                hostInfoEl.innerHTML = `
+                    <div><strong>Cluster Name:</strong> <span style="color:#38bdf8; font-weight:600;">${escapeHtml(ch.cluster_name || 'Orchest Swarm Cluster')}</span></div>
+                    <div><strong>Host ID:</strong> <span class="mono">${escapeHtml(ch.host_id || 'host_master')}</span></div>
+                    <div><strong>Host Address:</strong> ${escapeHtml(ch.host_ip || '127.0.0.1')}:${ch.dashboard_port || 8000}</div>
+                    <div><strong>Link Type:</strong> ${ch.is_remote ? '🌐 Remote / Cross-Network' : '🏠 Local / Same Machine'}</div>
+                `;
             }
         } catch (e) {}
     }
@@ -700,6 +772,10 @@ document.addEventListener('DOMContentLoaded', () => {
             const data = await res.json();
 
             if (data.model_configs) modelConfigs = data.model_configs;
+            if (data.cluster_name) {
+                const cInp = document.getElementById('input-cluster-name');
+                if (cInp && document.activeElement !== cInp) cInp.value = data.cluster_name;
+            }
             if (data.active_model) {
                 activeModelName = data.active_model;
                 const sel = document.getElementById('model-selector');
