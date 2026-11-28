@@ -748,8 +748,35 @@
                 </div>
             </div>
 
+            <!-- MANAGE FLEET VISIBILITY & DRAG-TO-SORT TOOLBAR -->
+            <div class="component-visibility-bar" id="manage-visibility-toolbar" style="margin-bottom: 16px;">
+                <span class="vis-toolbar-label">👁️ Show / Sort:</span>
+                <button class="toggle-chip-btn active" data-toggle-target="card-env-tokens" draggable="true" title="Drag to reorder card">
+                    <span class="chip-drag-handle">⋮⋮</span>
+                    <span class="chip-dot"></span>
+                    <span>🔑 Tokens &amp; Cluster</span>
+                </button>
+                <button class="toggle-chip-btn active" data-toggle-target="card-external-providers" draggable="true" title="Drag to reorder card">
+                    <span class="chip-drag-handle">⋮⋮</span>
+                    <span class="chip-dot"></span>
+                    <span>☁️ External AI Providers</span>
+                </button>
+                <button class="toggle-chip-btn active" data-toggle-target="card-worker-self-settings" draggable="true" title="Drag to reorder card" style="display: none;">
+                    <span class="chip-drag-handle">⋮⋮</span>
+                    <span class="chip-dot"></span>
+                    <span>⚡ Worker Settings</span>
+                </button>
+                <button class="toggle-chip-btn active" data-toggle-target="card-fleet" draggable="true" title="Drag to reorder card">
+                    <span class="chip-drag-handle">⋮⋮</span>
+                    <span class="chip-dot"></span>
+                    <span>🖥️ Fleet Computers</span>
+                </button>
+            </div>
+
+            <!-- DRAGGABLE MANAGE FLEET CARDS CONTAINER -->
+            <div class="host-cards-container" id="manage-cards-container">
             <!-- API & HuggingFace Tokens (.env) Panel -->
-            <div class="glass-panel card-collapsible" id="card-env-tokens" style="margin-bottom: 18px; padding: 16px 20px;">
+            <div class="glass-panel card-collapsible manage-card-item" id="card-env-tokens" data-card-id="card-env-tokens" style="margin-bottom: 18px; padding: 16px 20px;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
                     <div>
                         <h3 style="margin: 0;">🔑 HuggingFace &amp; Cluster API Tokens (<code>.env</code>)</h3>
@@ -790,7 +817,7 @@
             </div>
 
             <!-- Worker Self-Settings Panel (Shown ONLY in Worker Mode) -->
-            <div class="glass-panel" id="card-worker-self-settings" style="display: none; margin-bottom: 18px; padding: 18px 20px;">
+            <div class="glass-panel manage-card-item" id="card-worker-self-settings" data-card-id="card-worker-self-settings" style="display: none; margin-bottom: 18px; padding: 18px 20px;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
                     <div>
                         <h3 style="margin: 0;">⚡ Worker Node Settings</h3>
@@ -826,7 +853,7 @@
             </div>
 
             <!-- External AI Providers (Gemini / GPT / Claude) Panel (Host Mode Only) -->
-            <div class="glass-panel" id="card-external-providers" style="margin-bottom: 18px; padding: 16px 20px;">
+            <div class="glass-panel manage-card-item" id="card-external-providers" data-card-id="card-external-providers" style="margin-bottom: 18px; padding: 16px 20px;">
                 <div style="margin-bottom: 12px;">
                     <h3 style="margin: 0;">☁️ External AI Model Providers (<code>.env</code>)</h3>
                     <span class="sub-text">Attach API keys to run external cloud models (Gemini, OpenAI GPT, Anthropic Claude) directly from Model Selector</span>
@@ -849,7 +876,7 @@
             </div>
 
             <!-- Fleet Computers Management Table / Cards -->
-            <div class="fleet-list-panel glass-panel card-collapsible" id="card-fleet">
+            <div class="fleet-list-panel glass-panel card-collapsible manage-card-item" id="card-fleet" data-card-id="card-fleet">
                 <div class="panel-header fleet-header-bar" style="display: flex; justify-content: space-between; align-items: center;">
                     <div>
                         <h3>Connected Edge Computers Management</h3>
@@ -866,6 +893,7 @@
                     </div>
                 </div>
             </div>
+            </div><!-- /#manage-cards-container -->
         </main>
     </div>
 

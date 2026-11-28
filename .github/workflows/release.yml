@@ -21,12 +21,17 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
           echo "$VER" > OC/VERSION
+          if [[ "$TAG" == *"-"* ]]; then
+            NOTES="Test / Pre-release build ${TAG}"
+          else
+            NOTES="Release ${TAG}"
+          fi
           mkdir -p dist
           python OC/scripts/build_release.py \
             --version "$VER" \
             --output-dir dist \
             --download-base-url "https://github.com/${{ github.repository }}/releases/download/${TAG}" \
-            --notes "Release ${TAG}"
+            --notes "$NOTES"
       - uses: actions/upload-artifact@v4
         with:
           name: ota-archive
@@ -115,6 +120,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          name: ${{ contains(github.ref_name, '-') && format('Test Build {0}', github.ref_name) || format('Release {0}', github.ref_name) }}
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             artifacts/ota-archive/*

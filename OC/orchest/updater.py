@@ -80,6 +80,10 @@ def is_newer_version(remote_version: str, local_version: str) -> bool:
     return parse_semver(remote_version) > parse_semver(local_version)
 
 
+def is_prerelease(version_str: str) -> bool:
+    return "-" in version_str.strip().lstrip("v")
+
+
 def sha256_file(path: str) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -131,11 +135,16 @@ def check_for_updates(
     manifest = resp.json()
 
     latest = str(manifest.get("version", "0.0.0")).lstrip("v")
+    local_is_test = is_prerelease(current)
+    target_is_test = (channel == "test")
+    channel_switch = (local_is_test != target_is_test) and (latest != current)
+    update_avail = is_newer_version(latest, current) or channel_switch
     return {
         "channel": channel,
         "current_version": current,
         "latest_version": latest,
-        "update_available": is_newer_version(latest, current),
+        "update_available": update_avail,
+        "channel_switch": channel_switch,
         "download_url": manifest.get("download_url"),
         "sha256": manifest.get("sha256"),
         "requirements_sha256": manifest.get("requirements_sha256"),

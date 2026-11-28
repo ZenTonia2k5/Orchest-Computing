@@ -251,3 +251,46 @@ def test_test_channel_discovers_prerelease_manifest(monkeypatch, release_http_se
     assert info["latest_version"] == "1.0.1-test.1"
     assert info["update_available"] is True
 
+
+def test_cross_channel_switch_test_to_stable_allowed(tmp_path, release_http_server):
+    serve_dir, base_url = release_http_server
+    app_dir = tmp_path / "test_app"
+    _create_fake_app(app_dir)
+    (app_dir / "VERSION").write_text("1.0.3-test.1\n", encoding="utf-8")
+
+    # Stable release 1.0.2 (lower semver than 1.0.3-test.1, but different channel!)
+    staging = tmp_path / "stable_staging"
+    staging.mkdir()
+    (staging / "VERSION").write_text("1.0.2\n", encoding="utf-8")
+    (staging / "requirements.txt").write_text("torch>=2.0.0\n", encoding="utf-8")
+
+    import tarfile
+    archive_path = serve_dir / "orchest-v1.0.2.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as tar:
+        for p in staging.iterdir():
+            tar.add(p, arcname=p.name)
+
+    manifest = {
+        "version": "1.0.2",
+        "download_url": f"{base_url}/orchest-v1.0.2.tar.gz",
+        "sha256": updater.sha256_file(str(archive_path)),
+    }
+    (serve_dir / "version.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    info = updater.check_for_updates(
+        manifest_url=f"{base_url}/version.json",
+        version_file=str(app_dir / "VERSION"),
+        channel="stable",
+    )
+    assert info["update_available"] is True
+    assert info["channel_switch"] is True
+
+    res = updater.apply_update(
+        manifest_url=f"{base_url}/version.json",
+        app_dir=str(app_dir),
+        install_deps=False,
+        channel="stable",
+    )
+    assert res["updated"] is True
+    assert (app_dir / "VERSION").read_text(encoding="utf-8").strip() == "1.0.2"
+

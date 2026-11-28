@@ -145,6 +145,15 @@ document.addEventListener('DOMContentLoaded', () => {
             if (clusterNameBox) clusterNameBox.style.display = isHostMode ? 'block' : 'none';
             if (extProvCard) extProvCard.style.display = isHostMode ? 'block' : 'none';
             if (cardWorkerSelf) cardWorkerSelf.style.display = isHostMode ? 'none' : 'block';
+            const manageToolbar = document.getElementById('manage-visibility-toolbar');
+            if (manageToolbar) {
+                const chipExt = manageToolbar.querySelector('[data-toggle-target="card-external-providers"]');
+                const chipFleet = manageToolbar.querySelector('[data-toggle-target="card-fleet"]');
+                const chipWorker = manageToolbar.querySelector('[data-toggle-target="card-worker-self-settings"]');
+                if (chipExt) chipExt.style.display = isHostMode ? 'inline-flex' : 'none';
+                if (chipFleet) chipFleet.style.display = isHostMode ? 'inline-flex' : 'none';
+                if (chipWorker) chipWorker.style.display = isHostMode ? 'none' : 'inline-flex';
+            }
             if (isHostMode) {
                 renderFleetManagement();
             } else {
@@ -2021,12 +2030,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
             if (data.update_available) {
-                sub.innerText = `New ${channel} version: v${data.latest_version}`;
-                st.innerHTML = `Current: <strong>v${data.current_version}</strong> → Latest (${channel}): <strong style="color:#34d399;">v${data.latest_version}</strong><br>SHA256 checksum verified on install. Your <code>models/</code> and fleet config will be preserved.`;
+                sub.innerText = data.channel_switch
+                    ? `Switch to ${channel}: v${data.latest_version}`
+                    : `New ${channel} version: v${data.latest_version}`;
+                st.innerHTML = `Current: <strong>v${data.current_version}</strong> → ${data.channel_switch ? `Target (${channel})` : `Latest (${channel})`}: <strong style="color:#34d399;">v${data.latest_version}</strong><br>SHA256 checksum verified on install. Your <code>models/</code> and fleet config will be preserved.`;
                 if (data.release_notes) {
                     notes.innerText = data.release_notes;
                     notes.style.display = 'block';
                 }
+                btnApplyUpdate.innerText = data.channel_switch ? '🔀 Switch & Restart Now' : '⬇️ Update & Restart Now';
                 btnApplyUpdate.style.display = 'inline-block';
             } else {
                 sub.innerText = `Up to date (v${data.current_version} • ${channel})`;
@@ -3523,6 +3535,68 @@ document.addEventListener('DOMContentLoaded', () => {
                 });
             });
             applyWorkerCardOrder(getSavedWorkerCardOrder());
+        }
+
+        // 3. Manage Fleet Drag & Drop
+        const manageToolbar = document.getElementById('manage-visibility-toolbar');
+        const manageContainer = document.getElementById('manage-cards-container');
+        if (manageToolbar && manageContainer) {
+            const defaultManageOrder = ['card-env-tokens', 'card-worker-self-settings', 'card-external-providers', 'card-fleet'];
+            const getSavedManageOrder = () => {
+                try {
+                    const s = localStorage.getItem('orchest_manage_card_order');
+                    return s ? JSON.parse(s) : defaultManageOrder;
+                } catch (e) { return defaultManageOrder; }
+            };
+            const applyManageOrder = (order) => {
+                order.forEach(id => {
+                    const el = manageContainer.querySelector(`.manage-card-item[data-card-id="${id}"]`);
+                    if (el) manageContainer.appendChild(el);
+                });
+                order.forEach(id => {
+                    const ch = manageToolbar.querySelector(`.toggle-chip-btn[data-toggle-target="${id}"]`);
+                    if (ch) manageToolbar.appendChild(ch);
+                });
+            };
+            let draggedManageChip = null;
+            manageToolbar.querySelectorAll('.toggle-chip-btn').forEach(chip => {
+                chip.setAttribute('draggable', 'true');
+                chip.addEventListener('dragstart', (e) => {
+                    draggedManageChip = chip;
+                    chip.classList.add('dragging');
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', chip.getAttribute('data-toggle-target'));
+                });
+                chip.addEventListener('dragover', (e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (chip !== draggedManageChip) chip.classList.add('drag-over');
+                });
+                chip.addEventListener('dragleave', () => chip.classList.remove('drag-over'));
+                chip.addEventListener('drop', (e) => {
+                    e.preventDefault();
+                    chip.classList.remove('drag-over');
+                    if (draggedManageChip && draggedManageChip !== chip) {
+                        const allChips = Array.from(manageToolbar.querySelectorAll('.toggle-chip-btn'));
+                        if (allChips.indexOf(draggedManageChip) < allChips.indexOf(chip)) {
+                            manageToolbar.insertBefore(draggedManageChip, chip.nextSibling);
+                        } else {
+                            manageToolbar.insertBefore(draggedManageChip, chip);
+                        }
+                        const newOrder = Array.from(manageToolbar.querySelectorAll('.toggle-chip-btn'))
+                            .map(c => c.getAttribute('data-toggle-target'))
+                            .filter(Boolean);
+                        try { localStorage.setItem('orchest_manage_card_order', JSON.stringify(newOrder)); } catch (err) {}
+                        applyManageOrder(newOrder);
+                    }
+                });
+                chip.addEventListener('dragend', () => {
+                    chip.classList.remove('dragging');
+                    manageToolbar.querySelectorAll('.toggle-chip-btn').forEach(c => c.classList.remove('drag-over'));
+                    draggedManageChip = null;
+                });
+            });
+            applyManageOrder(getSavedManageOrder());
         }
     }
 
