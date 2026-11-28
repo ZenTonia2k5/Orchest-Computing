@@ -202,3 +202,50 @@ def test_cluster_status_flags_worker_version_mismatch():
     finally:
         dash_server.host_orchestrator.unregister_remote_worker("old_worker_v0")
 
+
+def test_prerelease_semver_ordering():
+    assert updater.is_newer_version("1.0.1-test.1", "1.0.0") is True
+    assert updater.is_newer_version("1.0.1-test.2", "1.0.1-test.1") is True
+    assert updater.is_newer_version("1.0.1", "1.0.1-test.2") is True
+    assert updater.is_newer_version("1.0.1-test.2", "1.0.1") is False
+
+
+def test_test_channel_discovers_prerelease_manifest(monkeypatch, release_http_server):
+    serve_dir, base_url = release_http_server
+    manifest = {
+        "version": "1.0.1-test.1",
+        "download_url": f"{base_url}/orchest-v1.0.1-test.1.tar.gz",
+        "sha256": "a" * 64,
+        "release_notes": "Test channel build",
+    }
+    (serve_dir / "version.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    class _FakeGitHubResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return [
+                {
+                    "tag_name": "v1.0.1-test.1",
+                    "prerelease": True,
+                    "draft": False,
+                    "assets": [
+                        {"name": "version.json", "browser_download_url": f"{base_url}/version.json"}
+                    ],
+                }
+            ]
+
+    real_get = updater.requests.get
+
+    def _mock_get(url, *args, **kwargs):
+        if "api.github.com" in url:
+            return _FakeGitHubResp()
+        return real_get(url, *args, **kwargs)
+
+    monkeypatch.setattr(updater.requests, "get", _mock_get)
+    info = updater.check_for_updates(channel="test")
+    assert info["channel"] == "test"
+    assert info["latest_version"] == "1.0.1-test.1"
+    assert info["update_available"] is True
+
