@@ -762,7 +762,7 @@
                             <button class="btn btn-secondary" id="btn-clear-hf-token" style="padding: 6px 10px; font-size: 0.82rem;" title="Remove HF_TOKEN">✕</button>
                         </div>
                     </div>
-                    <div style="padding: 12px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);">
+                    <div id="dash-token-box" style="padding: 12px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);">
                         <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
                             <label for="input-dash-token" style="font-weight: 600; font-size: 0.88rem;">Cluster / Remote API Token (<code>ORCHEST_DASHBOARD_TOKEN</code>)</label>
                             <span id="status-dash-token" style="font-size: 0.78rem; color: var(--text-muted);">Not set</span>
@@ -772,6 +772,32 @@
                             <button class="btn btn-primary" id="btn-save-dash-token" style="padding: 6px 12px; font-size: 0.82rem;">Save</button>
                             <button class="btn btn-secondary" id="btn-clear-dash-token" style="padding: 6px 10px; font-size: 0.82rem;" title="Remove token">✕</button>
                         </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Worker Self-Settings Panel (Shown ONLY in Worker Mode) -->
+            <div class="glass-panel" id="card-worker-self-settings" style="display: none; margin-bottom: 18px; padding: 18px 20px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+                    <div>
+                        <h3 style="margin: 0;">⚡ Worker Node Settings</h3>
+                        <span class="sub-text">Configure your own device name and online status (only the Host can control the cluster)</span>
+                    </div>
+                </div>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px;">
+                    <div style="padding: 12px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);">
+                        <label for="worker-self-alias-input" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 6px;">My Device Alias / Name</label>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="text" id="worker-self-alias-input" placeholder="e.g. My MacBook Worker" style="flex: 1; padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: #fff; font-size: 0.85rem;">
+                            <button class="btn btn-primary" id="btn-save-worker-self-alias" style="padding: 6px 14px; font-size: 0.82rem;">💾 Save</button>
+                        </div>
+                    </div>
+                    <div style="padding: 12px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); display: flex; justify-content: space-between; align-items: center;">
+                        <div>
+                            <div style="font-weight: 600; font-size: 0.88rem;">Worker Participation Status</div>
+                            <div id="worker-self-status-label" style="font-size: 0.82rem; color: var(--text-muted); margin-top: 2px;">Checking...</div>
+                        </div>
+                        <button class="btn btn-primary" id="btn-toggle-worker-self-status" style="padding: 8px 16px; font-size: 0.84rem;">Toggle Online/Offline</button>
                     </div>
                 </div>
             </div>

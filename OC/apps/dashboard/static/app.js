@@ -133,8 +133,21 @@ document.addEventListener('DOMContentLoaded', () => {
             fetchWorkerMetrics();
         } else if (target === 'manage') {
             if (viewManage) viewManage.classList.add('active');
-            headerBadge.innerText = '🛠️ Fleet Management Active';
-            renderFleetManagement();
+            const isHostMode = currentMainMode === 'host';
+            headerBadge.innerText = isHostMode ? '🛠️ Cluster & Fleet Management' : '⚙️ Worker Settings';
+            const fleetOverview = document.querySelector('#view-manage .fleet-overview-bar');
+            const cardFleet = document.getElementById('card-fleet');
+            const cardWorkerSelf = document.getElementById('card-worker-self-settings');
+            const dashTokenBox = document.getElementById('dash-token-box');
+            if (fleetOverview) fleetOverview.style.display = isHostMode ? 'flex' : 'none';
+            if (cardFleet) cardFleet.style.display = isHostMode ? 'block' : 'none';
+            if (dashTokenBox) dashTokenBox.style.display = isHostMode ? 'block' : 'none';
+            if (cardWorkerSelf) cardWorkerSelf.style.display = isHostMode ? 'none' : 'block';
+            if (isHostMode) {
+                renderFleetManagement();
+            } else {
+                refreshWorkerSelfSettings();
+            }
             loadEnvTokensStatus();
         }
     }
@@ -222,6 +235,58 @@ document.addEventListener('DOMContentLoaded', () => {
         inp.value = '';
     });
     document.getElementById('btn-clear-dash-token')?.addEventListener('click', () => postEnvTokenUpdate({ clear_dashboard: true }));
+
+    async function refreshWorkerSelfSettings() {
+        try {
+            const res = await fetch('/api/worker/status');
+            if (!res.ok) return;
+            const d = await res.json();
+            const aliasInp = document.getElementById('worker-self-alias-input');
+            const statusLbl = document.getElementById('worker-self-status-label');
+            const toggleBtn = document.getElementById('btn-toggle-worker-self-status');
+            if (aliasInp && !aliasInp.value) {
+                aliasInp.value = d.alias || d.node_id || '';
+                aliasInp.dataset.nodeId = d.node_id || '';
+            }
+            const online = d.worker_status && d.worker_status !== 'OFFLINE';
+            if (statusLbl) {
+                statusLbl.innerHTML = online
+                    ? `<span style="color:#34d399; font-weight:600;">🟢 Online (${d.worker_status})</span>`
+                    : `<span style="color:#94a3b8;">⚪ Offline</span>`;
+            }
+            if (toggleBtn) {
+                toggleBtn.innerText = online ? 'Go Offline' : 'Go Online';
+                toggleBtn.dataset.nextAction = online ? 'stop' : 'start';
+            }
+        } catch (e) {}
+    }
+
+    document.getElementById('btn-save-worker-self-alias')?.addEventListener('click', async () => {
+        const inp = document.getElementById('worker-self-alias-input');
+        const alias = inp ? inp.value.trim() : '';
+        if (!alias) return;
+        const stRes = await fetch('/api/worker/status').then(r => r.json()).catch(() => ({}));
+        const nodeId = inp?.dataset.nodeId || stRes.node_id;
+        if (!nodeId) return;
+        const res = await fetch('/api/node/update', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ node_id: nodeId, alias }),
+        });
+        if (res.ok) {
+            showToast({ type: 'success', icon: '💾', title: 'Saved', message: `Worker name updated to <strong>${escapeHtml(alias)}</strong>`, duration: 4000 });
+        }
+    });
+
+    document.getElementById('btn-toggle-worker-self-status')?.addEventListener('click', async (e) => {
+        const action = e.currentTarget.dataset.nextAction || 'start';
+        await fetch('/api/worker/toggle', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action }),
+        });
+        await refreshWorkerSelfSettings();
+    });
 
     // ---------------------------------------------------------
     // Component Collapsible & Visibility Toolbar Handlers

@@ -109,7 +109,7 @@ def get_manifest_url(override_url: Optional[str] = None, channel: str = "stable"
         r.raise_for_status()
         releases = r.json()
         for rel in releases:
-            if rel.get("draft"):
+            if rel.get("draft") or not rel.get("prerelease"):
                 continue
             for asset in rel.get("assets", []):
                 if asset.get("name") == "version.json" and asset.get("browser_download_url"):
