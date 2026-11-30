@@ -13,6 +13,7 @@ echo "  Orchest Computing — Smart Installer (macOS / Linux / Cloud VM)"
 echo "========================================================================"
 
 mkdir -p "$ORCHEST_HOME" "$BIN_DIR"
+rm -f "$ORCHEST_HOME/.install_complete"
 
 # 1. Install uv if not present
 if ! command -v uv >/dev/null 2>&1; then
@@ -136,6 +137,8 @@ Categories=Development;Science;
 DESKTOP
   chmod +x "$DESKTOP_FILE"
 fi
+
+touch "$ORCHEST_HOME/.install_complete"
 
 echo ""
 echo "========================================================================"

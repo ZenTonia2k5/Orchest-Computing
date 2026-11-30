@@ -12,6 +12,8 @@ Write-Host "  Orchest Computing - Smart Installer (Windows)" -ForegroundColor Cy
 Write-Host "========================================================================" -ForegroundColor Cyan
 
 New-Item -ItemType Directory -Force -Path $OrchestHome, $BinDir | Out-Null
+$MarkerFile = Join-Path $OrchestHome ".install_complete"
+if (Test-Path $MarkerFile) { Remove-Item -Force $MarkerFile -ErrorAction SilentlyContinue }
 
 # 1. Install uv if not present
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
@@ -94,6 +96,8 @@ if (Test-Path $DesktopDir) {
     $Shortcut.Save()
     Write-Host "      Desktop icon created at: $ShortcutPath"
 }
+
+New-Item -ItemType File -Force -Path $MarkerFile | Out-Null
 
 Write-Host ""
 Write-Host "========================================================================" -ForegroundColor Green

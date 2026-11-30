@@ -22,6 +22,22 @@ def _port_open(port: int = 8000) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+def _is_env_ready(py_exe: str, app_oc: str, orchest_home: str) -> bool:
+    marker = os.path.join(orchest_home, ".install_complete")
+    if not os.path.isfile(py_exe) or not os.path.isdir(app_oc) or not os.path.isfile(marker):
+        return False
+    try:
+        res = subprocess.run(
+            [py_exe, "-c", "import uvicorn, fastapi, torch, transformers"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
 def main() -> None:
     if _port_open(8000):
         webbrowser.open("http://localhost:8000")
@@ -33,9 +49,9 @@ def main() -> None:
 
     if sys.platform == "win32":
         py_exe = os.path.join(orchest_home, "venv", "Scripts", "python.exe")
-        if not os.path.isfile(py_exe) or not os.path.isdir(app_oc):
+        if not _is_env_ready(py_exe, app_oc, orchest_home):
             print("================================================================")
-            print("  Orchest Computing - First-time Setup (downloading & configuring)")
+            print("  Orchest Computing - Setup / Repairing incomplete installation")
             print("================================================================")
             ps_script = os.path.join(os.environ.get("TEMP", home), "orchest_install.ps1")
             urllib.request.urlretrieve(INSTALL_PS1_URL, ps_script)
@@ -43,16 +59,20 @@ def main() -> None:
                 ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script]
             )
         os.chdir(app_oc)
-        subprocess.call([py_exe, os.path.join("apps", "orchest.py")])
+        rc = subprocess.call([py_exe, os.path.join("apps", "orchest.py")])
+        if rc != 0:
+            raise RuntimeError(f"Orchest exited with code {rc}")
     else:
         py_exe = os.path.join(orchest_home, "venv", "bin", "python")
-        if not os.path.isfile(py_exe) or not os.path.isdir(app_oc):
-            print("First-time Setup: installing Orchest Computing...")
+        if not _is_env_ready(py_exe, app_oc, orchest_home):
+            print("Setup / Repairing incomplete installation...")
             sh_script = "/tmp/orchest_install.sh"
             urllib.request.urlretrieve(INSTALL_SH_URL, sh_script)
             subprocess.check_call(["bash", sh_script])
         os.chdir(app_oc)
-        subprocess.call([py_exe, os.path.join("apps", "orchest.py")])
+        rc = subprocess.call([py_exe, os.path.join("apps", "orchest.py")])
+        if rc != 0:
+            raise RuntimeError(f"Orchest exited with code {rc}")
 
 
 if __name__ == "__main__":
