@@ -2,8 +2,17 @@
 # Uninstaller for Orchest Computing (macOS & Linux)
 set -euo pipefail
 
-ORCHEST_HOME="${ORCHEST_HOME:-$HOME/.orchest}"
+PATH_CONFIG_FILE="$HOME/.orchest_path"
+if [ -n "${ORCHEST_HOME:-}" ]; then
+  :
+elif [ -f "$PATH_CONFIG_FILE" ]; then
+  ORCHEST_HOME="$(cat "$PATH_CONFIG_FILE" | tr -d '\r\n')"
+else
+  ORCHEST_HOME="$HOME/.orchest"
+fi
 BIN_DIR="$HOME/.local/bin"
+
+cd /tmp || true
 
 echo "========================================================================"
 echo "  Orchest Computing - Uninstaller (macOS / Linux)"
@@ -22,9 +31,10 @@ echo "[3/4] Removing CLI launchers..."
 rm -f "$BIN_DIR/orchest-host" "$BIN_DIR/orchest-worker" "$BIN_DIR/orchest-uninstall"
 
 echo "[4/4] Removing Orchest installation directory ($ORCHEST_HOME)..."
-rm -rf "$ORCHEST_HOME"
+rm -rf "$ORCHEST_HOME" "$PATH_CONFIG_FILE"
 
 echo ""
 echo "========================================================================"
 echo "  Orchest Computing has been completely uninstalled."
 echo "========================================================================"
+

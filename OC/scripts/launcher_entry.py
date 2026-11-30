@@ -38,13 +38,29 @@ def _is_env_ready(py_exe: str, app_oc: str, orchest_home: str) -> bool:
         return False
 
 
+def _resolve_orchest_home() -> str:
+    env_home = os.environ.get("ORCHEST_HOME", "").strip()
+    if env_home:
+        return env_home
+    home = os.path.expanduser("~")
+    path_cfg = os.path.join(home, ".orchest_path")
+    if os.path.isfile(path_cfg):
+        try:
+            saved = open(path_cfg, "r", encoding="utf-8").read().strip()
+            if saved:
+                return saved
+        except Exception:
+            pass
+    return os.path.join(home, ".orchest")
+
+
 def main() -> None:
     if _port_open(8000):
         webbrowser.open("http://localhost:8000")
         return
 
     home = os.path.expanduser("~")
-    orchest_home = os.environ.get("ORCHEST_HOME", os.path.join(home, ".orchest"))
+    orchest_home = _resolve_orchest_home()
     app_oc = os.path.join(orchest_home, "app", "OC")
 
     if sys.platform == "win32":
@@ -58,6 +74,9 @@ def main() -> None:
             subprocess.check_call(
                 ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script]
             )
+            orchest_home = _resolve_orchest_home()
+            app_oc = os.path.join(orchest_home, "app", "OC")
+            py_exe = os.path.join(orchest_home, "venv", "Scripts", "python.exe")
         os.chdir(app_oc)
         rc = subprocess.call([py_exe, os.path.join("apps", "orchest.py")])
         if rc != 0:
@@ -69,6 +88,9 @@ def main() -> None:
             sh_script = "/tmp/orchest_install.sh"
             urllib.request.urlretrieve(INSTALL_SH_URL, sh_script)
             subprocess.check_call(["bash", sh_script])
+            orchest_home = _resolve_orchest_home()
+            app_oc = os.path.join(orchest_home, "app", "OC")
+            py_exe = os.path.join(orchest_home, "venv", "bin", "python")
         os.chdir(app_oc)
         rc = subprocess.call([py_exe, os.path.join("apps", "orchest.py")])
         if rc != 0:

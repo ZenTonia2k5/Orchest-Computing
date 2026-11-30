@@ -1,15 +1,35 @@
 # Smart Installer & Portable Launcher for Orchest Computing (Windows PowerShell)
 $ErrorActionPreference = "Stop"
 
-$OrchestHome = if ($env:ORCHEST_HOME) { $env:ORCHEST_HOME } else { Join-Path $env:USERPROFILE ".orchest" }
+$PathConfigFile = Join-Path $env:USERPROFILE ".orchest_path"
+$DefaultHome = if ($env:ORCHEST_HOME) {
+    $env:ORCHEST_HOME
+} elseif (Test-Path $PathConfigFile) {
+    (Get-Content $PathConfigFile -Raw).Trim()
+} else {
+    Join-Path $env:USERPROFILE ".orchest"
+}
+
+Write-Host "========================================================================" -ForegroundColor Cyan
+Write-Host "  Orchest Computing - Smart Installer (Windows)" -ForegroundColor Cyan
+Write-Host "========================================================================" -ForegroundColor Cyan
+
+if (-not $env:ORCHEST_HOME -and -not $env:ORCHEST_NONINTERACTIVE) {
+    $Chosen = Read-Host "Install directory [Press Enter for default: $DefaultHome]"
+    $OrchestHome = if ($Chosen -and $Chosen.Trim()) { $Chosen.Trim().Trim('"') } else { $DefaultHome }
+} else {
+    $OrchestHome = $DefaultHome
+}
+
+# Persist chosen install directory so .exe launcher and uninstaller always find it
+Set-Content -Path $PathConfigFile -Value $OrchestHome -Encoding ASCII -NoNewline
+
 $AppDir = Join-Path $OrchestHome "app"
 $VenvDir = Join-Path $OrchestHome "venv"
 $BinDir = Join-Path $OrchestHome "bin"
 $RepoUrl = if ($env:ORCHEST_REPO_URL) { $env:ORCHEST_REPO_URL } else { "https://github.com/ZenTonia2k5/Orchest-Computing.git" }
 
-Write-Host "========================================================================" -ForegroundColor Cyan
-Write-Host "  Orchest Computing - Smart Installer (Windows)" -ForegroundColor Cyan
-Write-Host "========================================================================" -ForegroundColor Cyan
+Write-Host "Installing into: $OrchestHome" -ForegroundColor Yellow
 
 New-Item -ItemType Directory -Force -Path $OrchestHome, $BinDir | Out-Null
 $MarkerFile = Join-Path $OrchestHome ".install_complete"
@@ -17,11 +37,11 @@ if (Test-Path $MarkerFile) { Remove-Item -Force $MarkerFile -ErrorAction Silentl
 
 # 1. Install uv if not present
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
-    Write-Host "[1/4] Installing uv..."
-    powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+    Write-Host "[1/5] Installing uv..."
+    powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
     $env:Path = "$env:USERPROFILE\.local\bin;$env:USERPROFILE\.cargo\bin;$env:Path"
 } else {
-    Write-Host "[1/4] uv found."
+    Write-Host "[1/5] uv found."
 }
 
 # 2. Clone or download Orchest Computing (works even without git installed)
@@ -63,7 +83,7 @@ $ReqFile = Join-Path $AppDir "OC\requirements.txt"
 uv pip install --python $PyExe -r $ReqFile
 
 # 4. Create .bat launchers
-Write-Host "[4/4] Creating launchers in $BinDir..."
+Write-Host "[4/5] Creating launchers in $BinDir..."
 $HostBat = Join-Path $BinDir "orchest-host.bat"
 @"
 @echo off
@@ -78,10 +98,13 @@ cd /d "$AppDir\OC"
 "$PyExe" apps\worker_node.py %*
 "@ | Out-File -Encoding ASCII $WorkerBat
 
+# Copy uninstaller outside $OrchestHome to %TEMP% before running so Windows never locks the directory
 $UninstallBat = Join-Path $BinDir "orchest-uninstall.bat"
 @"
 @echo off
-powershell -NoProfile -ExecutionPolicy Bypass -File "$AppDir\uninstall.ps1"
+copy /Y "$AppDir\uninstall.ps1" "%TEMP%\orchest_uninstall.ps1" >nul
+cd /d "%TEMP%"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%TEMP%\orchest_uninstall.ps1"
 pause
 "@ | Out-File -Encoding ASCII $UninstallBat
 
@@ -108,9 +131,9 @@ New-Item -ItemType File -Force -Path $MarkerFile | Out-Null
 
 Write-Host ""
 Write-Host "========================================================================" -ForegroundColor Green
-Write-Host "  Installation Complete!" -ForegroundColor Green
+Write-Host "  Installation Complete! (Location: $OrchestHome)" -ForegroundColor Green
 Write-Host "  - Desktop Icon:    Orchest Computing (double-click to launch)"
 Write-Host "  - Host Launcher:   $HostBat"
 Write-Host "  - Worker Launcher: $WorkerBat"
+Write-Host "  - Uninstaller:     $UninstallBat"
 Write-Host "========================================================================" -ForegroundColor Green
-

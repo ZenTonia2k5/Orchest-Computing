@@ -2,15 +2,32 @@
 # Smart Installer & Portable Launcher for Orchest Computing (macOS, Linux, GCP/Cloud VMs)
 set -euo pipefail
 
-ORCHEST_HOME="${ORCHEST_HOME:-$HOME/.orchest}"
+PATH_CONFIG_FILE="$HOME/.orchest_path"
+DEFAULT_HOME="$HOME/.orchest"
+if [ -n "${ORCHEST_HOME:-}" ]; then
+  DEFAULT_HOME="$ORCHEST_HOME"
+elif [ -f "$PATH_CONFIG_FILE" ]; then
+  DEFAULT_HOME="$(cat "$PATH_CONFIG_FILE" | tr -d '\r\n')"
+fi
+
+echo "========================================================================"
+echo "  Orchest Computing - Smart Installer (macOS / Linux / Cloud VM)"
+echo "========================================================================"
+
+if [ -z "${ORCHEST_HOME:-}" ] && [ -z "${ORCHEST_NONINTERACTIVE:-}" ] && [ -t 0 ]; then
+  read -r -p "Install directory [Press Enter for default: $DEFAULT_HOME]: " CHOSEN_DIR
+  ORCHEST_HOME="${CHOSEN_DIR:-$DEFAULT_HOME}"
+else
+  ORCHEST_HOME="$DEFAULT_HOME"
+fi
+
+printf '%s' "$ORCHEST_HOME" > "$PATH_CONFIG_FILE"
+echo "Installing into: $ORCHEST_HOME"
+
 APP_DIR="$ORCHEST_HOME/app"
 VENV_DIR="$ORCHEST_HOME/venv"
 BIN_DIR="$HOME/.local/bin"
 REPO_URL="${ORCHEST_REPO_URL:-https://github.com/ZenTonia2k5/Orchest-Computing.git}"
-
-echo "========================================================================"
-echo "  Orchest Computing — Smart Installer (macOS / Linux / Cloud VM)"
-echo "========================================================================"
 
 mkdir -p "$ORCHEST_HOME" "$BIN_DIR"
 rm -f "$ORCHEST_HOME/.install_complete"
