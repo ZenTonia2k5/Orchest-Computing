@@ -69,7 +69,7 @@ fi
 
 if command -v nvidia-smi >/dev/null 2>&1; then
   echo "      NVIDIA GPU detected — installing PyTorch with CUDA support..."
-  uv pip install --python "$VENV_DIR/bin/python" torch --index-url https://download.pytorch.org/whl/cu121
+  uv pip install --python "$VENV_DIR/bin/python" "torch>=2.6.0" --index-url https://download.pytorch.org/whl/cu124
 fi
 
 uv pip install --python "$VENV_DIR/bin/python" -r "$APP_DIR/OC/requirements.txt"

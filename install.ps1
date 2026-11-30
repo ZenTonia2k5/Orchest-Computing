@@ -96,7 +96,7 @@ $env:UV_LINK_MODE = "copy"
 
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
     Write-Host "      NVIDIA GPU detected - installing PyTorch with CUDA support..."
-    uv pip install --python $PyExe torch --index-url https://download.pytorch.org/whl/cu121
+    uv pip install --python $PyExe "torch>=2.6.0" --index-url https://download.pytorch.org/whl/cu124
 }
 
 $ReqFile = Join-Path $AppDir "OC\requirements.txt"
