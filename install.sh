@@ -64,6 +64,12 @@ exec "$VENV_DIR/bin/python" apps/worker_node.py "\$@"
 EOF
 chmod +x "$BIN_DIR/orchest-worker"
 
+cat > "$BIN_DIR/orchest-uninstall" <<EOF
+#!/usr/bin/env bash
+exec bash "$APP_DIR/uninstall.sh" "\$@"
+EOF
+chmod +x "$BIN_DIR/orchest-uninstall"
+
 # 5. Create Desktop Application Icon
 OS_NAME="$(uname -s)"
 ICON_PNG="$ORCHEST_HOME/orchest_icon.png"

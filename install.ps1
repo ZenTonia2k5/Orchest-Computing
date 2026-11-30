@@ -78,6 +78,13 @@ cd /d "$AppDir\OC"
 "$PyExe" apps\worker_node.py %*
 "@ | Out-File -Encoding ASCII $WorkerBat
 
+$UninstallBat = Join-Path $BinDir "orchest-uninstall.bat"
+@"
+@echo off
+powershell -NoProfile -ExecutionPolicy Bypass -File "$AppDir\uninstall.ps1"
+pause
+"@ | Out-File -Encoding ASCII $UninstallBat
+
 # 5. Create Desktop Shortcut (.lnk) with custom icon
 Write-Host "[5/5] Creating Desktop shortcut..."
 $IconPng = Join-Path $OrchestHome "orchest.png"
