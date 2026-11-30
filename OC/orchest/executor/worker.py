@@ -12,12 +12,15 @@ from transformers import AutoModelForCausalLM
 from ..profiler.node_profiler import NodeProfiler, NodeMetrics
 from ..network.discovery import UDPDiscoveryService, NodeBeacon
 from ..network.transport import TensorTransportServer, TensorTransportClient
+from ..network.remote_tunnel import ReverseTunnelClient
+from ..network.dashboard_auth import TOKEN_ENV, TOKEN_HEADER
 from ..network.protocol import MessageType
 from ..models.auto_slicer import AutoModelSlicer, ModelSliceModule
 from .kv_cache import KVCacheSessionStore, KVCacheMismatchError, run_stage_with_cache
 from . import device_stats
 from ..models.cache_cleaner import cleanup_incomplete_downloads
 from ..models.model_policy import ModelNotAllowedError, check_model_allowed, is_model_allowed
+from ..updater import get_current_version
 
 logger = logging.getLogger("WorkerNode")
 
@@ -38,8 +41,22 @@ class WorkerNode:
         auto_accept: bool = True,
         transport_type: str = "raw_tcp",
         enable_discovery_listener: bool = True,
+        host_url: Optional[str] = None,
+        auth_token: Optional[str] = None,
+        advertise_ip: Optional[str] = None,
+        reverse_tunnel: bool = False,
+        ssl_verify: bool = True,
     ):
-        self.profiler = NodeProfiler(node_id=node_id)
+        import os
+        self.host_url = (host_url or os.environ.get("ORCHEST_HOST_URL", "")).strip().rstrip("/") or None
+        self.auth_token = (auth_token or os.environ.get(TOKEN_ENV, "")).strip() or None
+        self.reverse_tunnel = bool(reverse_tunnel)
+        self.ssl_verify = bool(ssl_verify)
+        effective_ip = f"tunnel://{node_id}" if (self.reverse_tunnel and node_id) else advertise_ip
+        self.profiler = NodeProfiler(node_id=node_id, advertise_ip=effective_ip)
+        if self.reverse_tunnel and not effective_ip:
+            self.profiler.advertise_ip = f"tunnel://{self.profiler.node_id}"
+
         self.tcp_port = tcp_port
         self.discovery_port = discovery_port
         self.secret_key = secret_key
@@ -51,6 +68,8 @@ class WorkerNode:
         self.transport_server = TensorTransportServer(
             host="0.0.0.0", port=tcp_port, secret_key=secret_key, transport_type=transport_type
         )
+        self._tunnel_client: Optional[ReverseTunnelClient] = None
+        self._remote_heartbeat_thread: Optional[threading.Thread] = None
 
         self.loaded_model: Optional[nn.Module] = None
         self.slice_module: Optional[ModelSliceModule] = None
@@ -59,6 +78,18 @@ class WorkerNode:
         # Last slice-load failure (e.g. OOM while loading weights), reported to the host
         self.last_load_error: Optional[str] = None
         self.slice_info: Optional[Dict[str, Any]] = None
+        self.download_progress: Dict[str, Any] = {
+            "active": False,
+            "model_name": None,
+            "percent": 0.0,
+            "downloaded_bytes": 0,
+            "total_bytes": 0,
+            "speed_bps": 0.0,
+            "eta_seconds": None,
+            "layers_installed": 0,
+            "layers_total": 0,
+            "stage": "idle",
+        }
         self.next_node_ip: Optional[str] = None
         self.next_node_port: Optional[int] = None
         self.status = "OFFLINE"
@@ -68,6 +99,7 @@ class WorkerNode:
         self.connected_host_ip: Optional[str] = None
         self.connected_host_id: Optional[str] = None
         self.connected_host_port: int = 8000
+        self.connected_cluster_name: Optional[str] = None
 
         # Connection authorization & history logs
         self.pending_requests: List[Dict[str, Any]] = []
@@ -92,6 +124,7 @@ class WorkerNode:
             "host_id": h_id or "host_master",
             "host_ip": h_ip or "127.0.0.1",
             "dashboard_port": h_port,
+            "cluster_name": self.connected_cluster_name or "Orchest Swarm Cluster",
             "is_remote": is_remote,
         }
 
@@ -116,6 +149,8 @@ class WorkerNode:
                     self.connected_host_ip = h_ip
                     self.connected_host_id = payload.get("host_id", "host_master")
                     self.connected_host_port = payload.get("dashboard_port", 8000)
+                if payload.get("cluster_name"):
+                    self.connected_cluster_name = payload.get("cluster_name")
                 
             self.discovery_service.on_host_beacon_received = _on_host_beacon
             self.discovery_service.start_beacon_listener()
@@ -133,6 +168,99 @@ class WorkerNode:
 
         self.discovery_service.start_beacon_sender(beacon_provider, interval_sec=2.0)
         logger.info("UDP Discovery Beacon broadcast started.")
+
+        if self.host_url:
+            self._start_remote_uplink()
+
+    def _remote_headers(self) -> Dict[str, str]:
+        return {TOKEN_HEADER: self.auth_token} if self.auth_token else {}
+
+    def _start_remote_uplink(self) -> None:
+        """Connects to a remote Host over HTTP/HTTPS (GCP, VM, Tailscale, or Colab tunnel)."""
+        import requests
+        from urllib.parse import urlparse
+
+        parsed = urlparse(self.host_url)
+        if parsed.hostname:
+            self.connected_host_ip = parsed.hostname
+            self.connected_host_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+
+        if self.reverse_tunnel:
+            self._tunnel_client = ReverseTunnelClient(
+                host_url=self.host_url,
+                node_id=self.profiler.node_id,
+                message_handler=self._on_message_received,
+                auth_token=self.auth_token,
+                secret_key=self.secret_key,
+                ssl_verify=self.ssl_verify,
+            )
+            self._tunnel_client.start()
+
+        def _uplink_loop():
+            session = requests.Session()
+            reg_url = f"{self.host_url}/api/cluster/register"
+            hb_url = f"{self.host_url}/api/cluster/heartbeat"
+            mode = "reverse_tunnel" if self.reverse_tunnel else "direct"
+            registered = False
+
+            while self._is_running:
+                try:
+                    metrics = self.profiler.profile()
+                    payload = {
+                        "node_metrics": metrics.to_dict(),
+                        "tcp_port": self.tcp_port,
+                        "worker_status": self.status,
+                        "connection_mode": mode,
+                        "app_version": get_current_version(),
+                    }
+                    url = hb_url if registered else reg_url
+                    r = session.post(
+                        url,
+                        json=payload,
+                        headers=self._remote_headers(),
+                        timeout=8.0,
+                        verify=self.ssl_verify,
+                    )
+                    if r.status_code == 200:
+                        try:
+                            resp_data = r.json()
+                            if resp_data.get("cluster_name"):
+                                self.connected_cluster_name = resp_data["cluster_name"]
+                        except Exception:
+                            pass
+                        if not registered:
+                            logger.info(f"Registered with remote Host at {self.host_url} (mode={mode}).")
+                        registered = True
+                    elif r.status_code == 404:
+                        registered = False
+                    else:
+                        logger.warning(f"Remote host {url} returned {r.status_code}: {r.text[:150]}")
+                except Exception as e:
+                    registered = False
+                    logger.warning(f"Remote host uplink error ({self.host_url}): {e}")
+
+                for _ in range(30):
+                    if not self._is_running:
+                        break
+                    time.sleep(0.1)
+
+            if registered:
+                try:
+                    session.post(
+                        f"{self.host_url}/api/cluster/unregister",
+                        json={"node_id": self.profiler.node_id},
+                        headers=self._remote_headers(),
+                        timeout=3.0,
+                        verify=self.ssl_verify,
+                    )
+                except Exception:
+                    pass
+            session.close()
+
+        self._remote_heartbeat_thread = threading.Thread(
+            target=_uplink_loop, daemon=True, name="RemoteHostUplink"
+        )
+        self._remote_heartbeat_thread.start()
 
     def switch_transport(self, new_transport: str):
         if self.transport_type == new_transport:
@@ -154,6 +282,11 @@ class WorkerNode:
 
     def stop(self):
         self._is_running = False
+        if self._tunnel_client is not None:
+            self._tunnel_client.stop()
+            self._tunnel_client = None
+        if self._remote_heartbeat_thread and self._remote_heartbeat_thread.is_alive():
+            self._remote_heartbeat_thread.join(timeout=1.5)
         self.discovery_service.stop()
         self.transport_server.stop()
         self.kv_store.clear()
@@ -261,12 +394,15 @@ class WorkerNode:
                 "loaded_layers": loaded,
                 "load_error": self.last_load_error,
                 "node_id": self.profiler.node_id,
+                "download_progress": dict(self.download_progress),
             }, None
         elif msg_type == MessageType.RELEASE_SESSION:
             session_id = meta.get("session_id")
             if session_id:
                 self.kv_store.release(session_id)
             return None
+        elif msg_type == MessageType.PING:
+            return {"pong": True, "node_id": self.profiler.node_id, "timestamp": time.time()}, None
         return None
 
     def _handle_dispatch_slice(self, meta: Dict[str, Any]):
@@ -357,8 +493,122 @@ class WorkerNode:
         self.slice_module = None
         self.last_load_error = None
         requested_dtype = meta.get("dtype")
+        stop_monitor = threading.Event()
+        slice_layers_total = max(0, int(end_idx) - int(start_idx) + 1)
+
+        def _monitor_download():
+            import json
+            import os
+            from ..models.cache_cleaner import get_app_models_dir, _get_dir_size
+
+            models_dir = get_app_models_dir()
+            repo_folder = f"models--{model_name.replace('/', '--')}"
+            app_hub = os.path.join(models_dir, "hub", repo_folder)
+            sys_hub = os.path.expanduser(os.path.join("~/.cache/huggingface/hub", repo_folder))
+
+            # Determine exact shards needed for [start_idx..end_idx] if sharded
+            needed_files = None
+            try:
+                from huggingface_hub import hf_hub_download
+                for idx_name in ("model.safetensors.index.json", "pytorch_model.bin.index.json"):
+                    try:
+                        idx_path = hf_hub_download(repo_id=model_name, filename=idx_name, cache_dir=models_dir)
+                        with open(idx_path, "r", encoding="utf-8") as f:
+                            wmap = json.load(f).get("weight_map", {})
+                        if wmap:
+                            def _need(k: str) -> bool:
+                                for li in range(start_idx, end_idx + 1):
+                                    if f".{li}." in k or f"layers.{li}." in k or f"h.{li}." in k or f"block.{li}." in k:
+                                        return True
+                                if start_idx == 0 and any(t in k for t in ("embed_tokens", "wte", "word_embeddings")):
+                                    return True
+                                if end_idx == total_layers - 1 and any(t in k for t in ("norm", "ln_f", "final_layernorm", "lm_head", "embed_out")):
+                                    return True
+                                return False
+                            needed_files = {shard for pname, shard in wmap.items() if _need(pname)}
+                        break
+                    except Exception:
+                        continue
+            except Exception:
+                needed_files = None
+
+            total_bytes = 0
+            try:
+                from huggingface_hub import HfApi
+                info = HfApi().model_info(model_name, files_metadata=True)
+                for sib in getattr(info, "siblings", []) or []:
+                    fname = getattr(sib, "rfilename", "") or ""
+                    sz = getattr(sib, "size", None)
+                    if not sz:
+                        continue
+                    if needed_files is not None:
+                        if fname in needed_files:
+                            total_bytes += int(sz)
+                    else:
+                        if fname.endswith((".safetensors", ".bin", ".pt")):
+                            total_bytes += int(sz)
+                if total_bytes == 0:
+                    for sib in getattr(info, "siblings", []) or []:
+                        sz = getattr(sib, "size", None)
+                        if sz:
+                            total_bytes += int(sz)
+            except Exception:
+                total_bytes = 0
+
+            self.download_progress = {
+                "active": True,
+                "model_name": model_name,
+                "percent": 0.0,
+                "downloaded_bytes": 0,
+                "total_bytes": total_bytes,
+                "speed_bps": 0.0,
+                "eta_seconds": None,
+                "layers_installed": 0,
+                "layers_total": slice_layers_total,
+                "stage": "downloading",
+            }
+
+            prev_bytes = 0
+            prev_t = time.time()
+            ema_speed = 0.0
+
+            while not stop_monitor.is_set():
+                cur_bytes = _get_dir_size(app_hub) if os.path.exists(app_hub) else 0
+                if cur_bytes == 0 and os.path.exists(sys_hub):
+                    cur_bytes = _get_dir_size(sys_hub)
+
+                now = time.time()
+                dt = max(now - prev_t, 0.1)
+                inst_speed = max(0.0, (cur_bytes - prev_bytes) / dt)
+                ema_speed = inst_speed if ema_speed == 0.0 else (0.35 * inst_speed + 0.65 * ema_speed)
+                prev_bytes = cur_bytes
+                prev_t = now
+
+                if total_bytes > 0:
+                    pct = min(99.0, round((cur_bytes / total_bytes) * 100.0, 1))
+                    remaining = max(0, total_bytes - cur_bytes)
+                    eta = round(remaining / ema_speed, 1) if ema_speed > 1024 else None
+                else:
+                    pct = 0.0
+                    eta = None
+
+                self.download_progress = {
+                    "active": True,
+                    "model_name": model_name,
+                    "percent": pct,
+                    "downloaded_bytes": cur_bytes,
+                    "total_bytes": total_bytes,
+                    "speed_bps": round(ema_speed, 1),
+                    "eta_seconds": eta,
+                    "layers_installed": 0,
+                    "layers_total": slice_layers_total,
+                    "stage": "loading_weights" if (total_bytes > 0 and cur_bytes >= total_bytes * 0.98) else "downloading",
+                }
+                stop_monitor.wait(0.5)
 
         def _bg_load():
+            monitor_t = threading.Thread(target=_monitor_download, daemon=True, name="DownloadProgressMonitor")
+            monitor_t.start()
             device = "cpu"
             if torch.cuda.is_available():
                 device = "cuda:0"
@@ -381,8 +631,24 @@ class WorkerNode:
                     ),
                 )
                 self.status = "READY"
+                stop_monitor.set()
+                self.download_progress = {
+                    **self.download_progress,
+                    "active": False,
+                    "percent": 100.0,
+                    "eta_seconds": 0.0,
+                    "layers_installed": slice_layers_total,
+                    "layers_total": slice_layers_total,
+                    "stage": "ready",
+                }
                 logger.info(f"Model Slice [{start_idx}..{end_idx}] loaded successfully on {device} via selective sharding.")
             except BaseException as e:
+                stop_monitor.set()
+                self.download_progress = {
+                    **self.download_progress,
+                    "active": False,
+                    "stage": "error",
+                }
                 is_interrupted = isinstance(e, (KeyboardInterrupt, SystemExit))
                 if is_interrupted:
                     logger.info("Model download/loading interrupted by user (SIGINT/abort).")
