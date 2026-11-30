@@ -35,12 +35,12 @@ def main() -> None:
         py_exe = os.path.join(orchest_home, "venv", "Scripts", "python.exe")
         if not os.path.isfile(py_exe) or not os.path.isdir(app_oc):
             print("================================================================")
-            print("  Orchest Computing — First-time Setup (downloading & configuring)")
+            print("  Orchest Computing - First-time Setup (downloading & configuring)")
             print("================================================================")
             ps_script = os.path.join(os.environ.get("TEMP", home), "orchest_install.ps1")
             urllib.request.urlretrieve(INSTALL_PS1_URL, ps_script)
             subprocess.check_call(
-                ["powershell", "-ExecutionPolicy", "Bypass", "-File", ps_script]
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script]
             )
         os.chdir(app_oc)
         subprocess.call([py_exe, os.path.join("apps", "orchest.py")])
@@ -56,5 +56,11 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        print(f"\n[Orchest] Error: {exc}")
+        if sys.platform == "win32":
+            input("Press Enter to exit...")
+        sys.exit(1)
 

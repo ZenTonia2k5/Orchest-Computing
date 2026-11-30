@@ -8,7 +8,7 @@ $BinDir = Join-Path $OrchestHome "bin"
 $RepoUrl = if ($env:ORCHEST_REPO_URL) { $env:ORCHEST_REPO_URL } else { "https://github.com/ZenTonia2k5/Orchest-Computing.git" }
 
 Write-Host "========================================================================" -ForegroundColor Cyan
-Write-Host "  Orchest Computing — Smart Installer (Windows)" -ForegroundColor Cyan
+Write-Host "  Orchest Computing - Smart Installer (Windows)" -ForegroundColor Cyan
 Write-Host "========================================================================" -ForegroundColor Cyan
 
 New-Item -ItemType Directory -Force -Path $OrchestHome, $BinDir | Out-Null
@@ -22,25 +22,38 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
     Write-Host "[1/4] uv found."
 }
 
-# 2. Clone or update Orchest Computing
-if (Test-Path (Join-Path $AppDir ".git")) {
-    Write-Host "[2/4] Updating existing source in $AppDir..."
+# 2. Clone or download Orchest Computing (works even without git installed)
+$HasGit = [bool](Get-Command git -ErrorAction SilentlyContinue)
+if ($HasGit -and (Test-Path (Join-Path $AppDir ".git"))) {
+    Write-Host "[2/5] Updating existing source in $AppDir..."
     git -C $AppDir pull --ff-only
-} else {
-    Write-Host "[2/4] Cloning Orchest Computing into $AppDir..."
+} elseif ($HasGit) {
+    Write-Host "[2/5] Cloning Orchest Computing into $AppDir..."
     if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
     git clone --depth 1 $RepoUrl $AppDir
+} else {
+    Write-Host "[2/5] Downloading Orchest Computing archive (git not found)..."
+    $ZipUrl = "https://github.com/ZenTonia2k5/Orchest-Computing/archive/refs/heads/main.zip"
+    $ZipFile = Join-Path $env:TEMP "orchest_main.zip"
+    $ExtractTmp = Join-Path $env:TEMP "orchest_extract"
+    Invoke-WebRequest -Uri $ZipUrl -OutFile $ZipFile -UseBasicParsing
+    if (Test-Path $ExtractTmp) { Remove-Item -Recurse -Force $ExtractTmp }
+    Expand-Archive -Path $ZipFile -DestinationPath $ExtractTmp -Force
+    $ExtractedRoot = Get-ChildItem -Path $ExtractTmp -Directory | Select-Object -First 1
+    if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
+    Move-Item -Path $ExtractedRoot.FullName -Destination $AppDir
+    Remove-Item -Force $ZipFile -ErrorAction SilentlyContinue
 }
 
 # 3. Create venv & install dependencies
-Write-Host "[3/4] Setting up virtual environment at $VenvDir..."
+Write-Host "[3/5] Setting up virtual environment at $VenvDir..."
 if (-not (Test-Path $VenvDir)) {
     uv venv $VenvDir --python 3.12
 }
 $PyExe = Join-Path $VenvDir "Scripts\python.exe"
 
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
-    Write-Host "      NVIDIA GPU detected — installing PyTorch with CUDA support..."
+    Write-Host "      NVIDIA GPU detected - installing PyTorch with CUDA support..."
     uv pip install --python $PyExe torch --index-url https://download.pytorch.org/whl/cu121
 }
 
@@ -76,7 +89,7 @@ if (Test-Path $DesktopDir) {
     $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
     $Shortcut.TargetPath = $HostBat
     $Shortcut.WorkingDirectory = Join-Path $AppDir "OC"
-    $Shortcut.Description = "Orchest Computing — Distributed MLOps Platform"
+    $Shortcut.Description = "Orchest Computing - Distributed MLOps Platform"
     if (Test-Path $IconIco) { $Shortcut.IconLocation = $IconIco }
     $Shortcut.Save()
     Write-Host "      Desktop icon created at: $ShortcutPath"
