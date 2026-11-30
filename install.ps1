@@ -15,8 +15,26 @@ Write-Host "  Orchest Computing - Smart Installer (Windows)" -ForegroundColor Cy
 Write-Host "========================================================================" -ForegroundColor Cyan
 
 if (-not $env:ORCHEST_HOME -and -not $env:ORCHEST_NONINTERACTIVE) {
-    $Chosen = Read-Host "Install directory [Press Enter for default: $DefaultHome]"
-    $OrchestHome = if ($Chosen -and $Chosen.Trim()) { $Chosen.Trim().Trim('"') } else { $DefaultHome }
+    $Picked = $null
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        $Dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+        $Dialog.Description = "Select folder where Orchest Computing will be installed (or Cancel for default: $DefaultHome)"
+        $Dialog.SelectedPath = if (Test-Path $DefaultHome) { $DefaultHome } else { $env:USERPROFILE }
+        $Dialog.ShowNewFolderButton = $true
+        Write-Host "Opening folder picker dialog..." -ForegroundColor Cyan
+        if ($Dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK -and $Dialog.SelectedPath) {
+            $Picked = $Dialog.SelectedPath.Trim()
+        }
+    } catch {
+        $Picked = $null
+    }
+    if (-not $Picked) {
+        $Chosen = Read-Host "Install directory [Press Enter for default: $DefaultHome]"
+        $OrchestHome = if ($Chosen -and $Chosen.Trim()) { $Chosen.Trim().Trim('"') } else { $DefaultHome }
+    } else {
+        $OrchestHome = $Picked
+    }
 } else {
     $OrchestHome = $DefaultHome
 }
@@ -83,27 +101,33 @@ if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
 $ReqFile = Join-Path $AppDir "OC\requirements.txt"
 uv pip install --python $PyExe -r $ReqFile
 
-# 4. Create .bat launchers
-Write-Host "[4/5] Creating launchers in $BinDir..."
+# 4. Create portable relative-path .bat launchers
+Write-Host "[4/5] Creating portable launchers in $BinDir..."
 $HostBat = Join-Path $BinDir "orchest-host.bat"
 @"
 @echo off
-cd /d "$AppDir\OC"
-"$PyExe" apps\orchest.py %*
+set "ORCHEST_HOME=%~dp0.."
+for %%I in ("%ORCHEST_HOME%") do set "ORCHEST_HOME=%%~fI"
+cd /d "%ORCHEST_HOME%\app\OC"
+"%ORCHEST_HOME%\venv\Scripts\python.exe" apps\orchest.py %*
 "@ | Out-File -Encoding ASCII $HostBat
 
 $WorkerBat = Join-Path $BinDir "orchest-worker.bat"
 @"
 @echo off
-cd /d "$AppDir\OC"
-"$PyExe" apps\worker_node.py %*
+set "ORCHEST_HOME=%~dp0.."
+for %%I in ("%ORCHEST_HOME%") do set "ORCHEST_HOME=%%~fI"
+cd /d "%ORCHEST_HOME%\app\OC"
+"%ORCHEST_HOME%\venv\Scripts\python.exe" apps\worker_node.py %*
 "@ | Out-File -Encoding ASCII $WorkerBat
 
 # Copy uninstaller outside $OrchestHome to %TEMP% before running so Windows never locks the directory
 $UninstallBat = Join-Path $BinDir "orchest-uninstall.bat"
 @"
 @echo off
-copy /Y "$AppDir\uninstall.ps1" "%TEMP%\orchest_uninstall.ps1" >nul
+set "ORCHEST_HOME=%~dp0.."
+for %%I in ("%ORCHEST_HOME%") do set "ORCHEST_HOME=%%~fI"
+copy /Y "%ORCHEST_HOME%\app\uninstall.ps1" "%TEMP%\orchest_uninstall.ps1" >nul
 cd /d "%TEMP%"
 powershell -NoProfile -ExecutionPolicy Bypass -File "%TEMP%\orchest_uninstall.ps1"
 pause

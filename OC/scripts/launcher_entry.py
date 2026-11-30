@@ -42,6 +42,11 @@ def _resolve_orchest_home() -> str:
     env_home = os.environ.get("ORCHEST_HOME", "").strip()
     if env_home:
         return env_home
+    # Portable mode: if this .exe sits inside an existing Orchest install folder, use it directly
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        if os.path.isdir(os.path.join(exe_dir, "app", "OC")) or os.path.isfile(os.path.join(exe_dir, ".install_complete")):
+            return exe_dir
     home = os.path.expanduser("~")
     path_cfg = os.path.join(home, ".orchest_path")
     if os.path.isfile(path_cfg):
