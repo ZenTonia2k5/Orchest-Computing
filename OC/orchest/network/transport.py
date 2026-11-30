@@ -758,6 +758,17 @@ class TensorTransportClient:
         timeout: float = 5.0,
         transport_type: str = "raw_tcp"
     ) -> bool:
+        if target_ip and target_ip.startswith("tunnel://"):
+            from .remote_tunnel import GLOBAL_TUNNEL_REGISTRY
+            node_id = target_ip[len("tunnel://"):]
+            packet_bytes = TensorPacket.pack(msg_type, meta, tensor, secret_key=secret_key)
+            try:
+                GLOBAL_TUNNEL_REGISTRY.request(node_id, packet_bytes, timeout=timeout)
+                return True
+            except Exception as e:
+                logger.debug(f"tunnel send_packet to {node_id} failed: {e}")
+                return False
+
         if transport_type == "zmq":
             return ZMQTransportClient.send_packet(target_ip, target_port, msg_type, meta, tensor, secret_key, timeout)
         elif transport_type == "grpc":
@@ -778,6 +789,22 @@ class TensorTransportClient:
         transport_type: str = "raw_tcp",
         device: str = "cpu",
     ) -> Tuple[bool, Dict[str, Any], Optional[torch.Tensor]]:
+        if target_ip and target_ip.startswith("tunnel://"):
+            from .remote_tunnel import GLOBAL_TUNNEL_REGISTRY
+            node_id = target_ip[len("tunnel://"):]
+            packet_bytes = TensorPacket.pack(msg_type, meta, tensor, secret_key=secret_key)
+            try:
+                raw_full = GLOBAL_TUNNEL_REGISTRY.request(node_id, packet_bytes, timeout=timeout)
+                res_msg_type, res_meta, res_tensor = TensorPacket.unpack(
+                    raw_full, secret_key=secret_key, device=device
+                )
+                ok = ("error" not in res_meta) and (
+                    res_tensor is not None or msg_type in (MessageType.STAGE_STATUS, MessageType.PING, MessageType.RELEASE_SESSION)
+                )
+                return ok, res_meta, res_tensor
+            except Exception as e:
+                return False, {"error": str(e)}, None
+
         return RawTCPTransportClient.send_and_receive_tensor(
             target_ip=target_ip,
             target_port=target_port,

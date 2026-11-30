@@ -31,18 +31,19 @@
                 </div>
             </div>
 
-            <!-- 3 PROMINENT BUTTONS: HOST / WORKER / MANAGE FLEET -->
+            <!-- ANIMATED HOST / WORKER MODE TOGGLE + INDEPENDENT MANAGE FLEET -->
             <div class="mode-switcher-group">
-                <button class="mode-btn active" id="btn-mode-host">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
-                    <span>👑 Host Mode</span>
-                </button>
-                <button class="mode-btn" id="btn-mode-worker">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
-                    <span>⚡ Worker Mode</span>
+                <button class="mode-toggle-pill is-host" id="btn-mode-toggle" data-mode="host" title="Click to switch between Host Mode and Worker Mode">
+                    <span class="mode-toggle-track">
+                        <span class="mode-toggle-thumb"></span>
+                    </span>
+                    <span class="mode-toggle-content">
+                        <span class="mode-current-label" id="mode-current-label">👑 Host Mode</span>
+                        <span class="mode-hover-hint" id="mode-hover-hint">⇄ Switch to Worker Mode</span>
+                    </span>
                     <span class="notification-dot" id="worker-notif-dot" style="display: none;"></span>
                 </button>
-                <button class="mode-btn" id="btn-mode-manage">
+                <button class="mode-btn" id="btn-mode-manage" title="Manage Fleet & API Tokens (keeps your active mode)">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                     <span>🛠️ Manage Fleet</span>
                 </button>
@@ -55,6 +56,10 @@
                     <span class="installed-models-count-badge" id="hdr-installed-models-count">0</span>
                 </button>
                 <span class="status-badge" id="header-status-badge">Scanning LAN...</span>
+                <button class="btn-installed-models-hdr" id="btn-hdr-check-updates" title="Check for OTA software updates" style="padding: 6px 10px;">
+                    <span>🔄</span>
+                    <span class="installed-models-count-badge" id="hdr-app-version">v1.0.0</span>
+                </button>
             </div>
         </header>
 
@@ -206,7 +211,8 @@
                                         </button>
                                     </div>
                                     <select id="model-selector" class="custom-select">
-                                        <option value="Qwen/Qwen2.5-0.5B-Instruct" selected>Qwen2.5-0.5B-Instruct (Lightweight / Fast - 24 Layers)</option>
+                                        <option value="" selected>-- Select a Model to Load --</option>
+                                        <option value="Qwen/Qwen2.5-0.5B-Instruct">Qwen2.5-0.5B-Instruct (Lightweight / Fast - 24 Layers)</option>
                                         <option value="Qwen/Qwen2.5-1.5B-Instruct">Qwen2.5-1.5B-Instruct (Balanced Edge - 28 Layers)</option>
                                         <option value="Qwen/Qwen2.5-3B-Instruct">Qwen2.5-3B-Instruct (Edge Smart - 36 Layers)</option>
                                         <option value="Qwen/Qwen2.5-7B-Instruct">Qwen2.5-7B-Instruct (7B Frontier - 28 Layers)</option>
@@ -215,6 +221,13 @@
                                         <option value="Qwen/Qwen2.5-20B-Instruct">Qwen2.5-20B-Instruct (20B Heavy Swarm - 40 Layers)</option>
                                         <option value="google/gemma-2-27b-it">Gemma-2-27B-IT (27B Ultra Swarm - 46 Layers)</option>
                                         <option value="Qwen/Qwen2.5-32B-Instruct">Qwen2.5-32B-Instruct (32B Flagship Swarm - 64 Layers)</option>
+                                        <optgroup label="☁️ External Cloud API Models (Requires API Key in Manage Fleet)">
+                                            <option value="external/gemini-2.5-flash">Google Gemini 2.5 Flash (API)</option>
+                                            <option value="external/gemini-2.5-pro">Google Gemini 2.5 Pro (API)</option>
+                                            <option value="external/gpt-4o">OpenAI GPT-4o (API)</option>
+                                            <option value="external/gpt-4o-mini">OpenAI GPT-4o Mini (API)</option>
+                                            <option value="external/claude-3-5-sonnet-latest">Anthropic Claude 3.5 Sonnet (API)</option>
+                                        </optgroup>
                                     </select>
                                 </div>
 
@@ -724,7 +737,10 @@
                     <span class="stat-label">Cluster Memory Pool</span>
                     <span class="stat-val" style="color: var(--accent-cyan);" id="fleet-total-vram">0 GB</span>
                 </div>
-                <div class="fleet-actions">
+                <div class="fleet-actions" style="display: flex; gap: 10px; align-items: center;">
+                    <button class="btn btn-primary" id="btn-open-remote-modal" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none;">
+                        <span>🌐 Connect Cloud / VM / Colab</span>
+                    </button>
                     <button class="btn btn-secondary" id="btn-refresh-fleet">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                         <span>Refresh LAN Scan</span>
@@ -732,8 +748,152 @@
                 </div>
             </div>
 
+            <!-- MANAGE FLEET VISIBILITY & DRAG-TO-SORT TOOLBAR -->
+            <div class="component-visibility-bar" id="manage-visibility-toolbar" style="margin-bottom: 16px;">
+                <span class="vis-toolbar-label">👁️ Show / Sort:</span>
+                <button class="toggle-chip-btn active" data-toggle-target="card-env-tokens" draggable="true" title="Drag to reorder card">
+                    <span class="chip-drag-handle">⋮⋮</span>
+                    <span class="chip-dot"></span>
+                    <span>🔑 Tokens &amp; Cluster</span>
+                </button>
+                <button class="toggle-chip-btn active" data-toggle-target="card-external-providers" draggable="true" title="Drag to reorder card">
+                    <span class="chip-drag-handle">⋮⋮</span>
+                    <span class="chip-dot"></span>
+                    <span>☁️ External AI Providers</span>
+                </button>
+                <button class="toggle-chip-btn active" data-toggle-target="card-worker-self-settings" draggable="true" title="Drag to reorder card" style="display: none;">
+                    <span class="chip-drag-handle">⋮⋮</span>
+                    <span class="chip-dot"></span>
+                    <span>⚡ Worker Settings</span>
+                </button>
+                <button class="toggle-chip-btn active" data-toggle-target="card-fleet" draggable="true" title="Drag to reorder card">
+                    <span class="chip-drag-handle">⋮⋮</span>
+                    <span class="chip-dot"></span>
+                    <span>🖥️ Fleet Computers</span>
+                </button>
+            </div>
+
+            <!-- DRAGGABLE MANAGE FLEET CARDS CONTAINER -->
+            <div class="host-cards-container" id="manage-cards-container">
+            <!-- API & HuggingFace Tokens (.env) Panel -->
+            <div class="glass-panel card-collapsible manage-card-item" id="card-env-tokens" data-card-id="card-env-tokens" style="margin-bottom: 18px; padding: 16px 20px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                    <div>
+                        <h3 style="margin: 0;">🔑 HuggingFace &amp; Cluster API Tokens (<code>.env</code>)</h3>
+                        <span class="sub-text">Saved locally on this machine (<span id="env-file-path-label">.env</span>) and applied immediately without restarting</span>
+                    </div>
+                    <button class="btn-card-toggle" data-toggle-target="card-env-tokens" title="Collapse / Expand Section">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </button>
+                </div>
+                <div class="collapsible-body">
+                <div id="host-cluster-name-box" style="margin-bottom: 14px; padding: 12px; border-radius: 10px; background: rgba(56,189,248,0.06); border: 1px solid rgba(56,189,248,0.2);">
+                    <label for="input-cluster-name" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 6px;">🏷️ Cluster Name</label>
+                    <div style="display: flex; gap: 8px;">
+                        <input type="text" id="input-cluster-name" placeholder="Orchest Swarm Cluster" style="flex: 1; padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: #fff; font-size: 0.85rem;">
+                        <button class="btn btn-primary" id="btn-save-cluster-name" style="padding: 6px 14px; font-size: 0.82rem;">Save Name</button>
+                    </div>
+                </div>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px;">
+                    <div style="padding: 12px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);">
+                        <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+                            <label for="input-hf-token" style="font-weight: 600; font-size: 0.88rem;">HuggingFace Token (<code>HF_TOKEN</code>)</label>
+                            <span id="status-hf-token" style="font-size: 0.78rem; color: var(--text-muted);">Not set</span>
+                        </div>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="password" id="input-hf-token" placeholder="hf_xxxxxxxxxxxxxxxxx" style="flex: 1; padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: #fff; font-size: 0.85rem;">
+                            <button class="btn btn-primary" id="btn-save-hf-token" style="padding: 6px 12px; font-size: 0.82rem;">Save</button>
+                            <button class="btn btn-secondary" id="btn-clear-hf-token" style="padding: 6px 10px; font-size: 0.82rem;" title="Remove HF_TOKEN">✕</button>
+                        </div>
+                    </div>
+                    <div id="dash-token-box" style="padding: 12px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);">
+                        <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+                            <label for="input-dash-token" style="font-weight: 600; font-size: 0.88rem;">Cluster / Remote API Token (<code>ORCHEST_DASHBOARD_TOKEN</code>)</label>
+                            <span id="status-dash-token" style="font-size: 0.78rem; color: var(--text-muted);">Not set</span>
+                        </div>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="password" id="input-dash-token" placeholder="Minimum 16 characters..." style="flex: 1; padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: #fff; font-size: 0.85rem;">
+                            <button class="btn btn-primary" id="btn-save-dash-token" style="padding: 6px 12px; font-size: 0.82rem;">Save</button>
+                            <button class="btn btn-secondary" id="btn-clear-dash-token" style="padding: 6px 10px; font-size: 0.82rem;" title="Remove token">✕</button>
+                        </div>
+                    </div>
+                </div>
+                </div><!-- /.collapsible-body -->
+            </div>
+
+            <!-- Worker Self-Settings Panel (Shown ONLY in Worker Mode) -->
+            <div class="glass-panel card-collapsible manage-card-item" id="card-worker-self-settings" data-card-id="card-worker-self-settings" style="display: none; margin-bottom: 18px; padding: 18px 20px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+                    <div>
+                        <h3 style="margin: 0;">⚡ Worker Node Settings</h3>
+                        <span class="sub-text">Configure your own device name and online status (only the Host can control the cluster)</span>
+                    </div>
+                    <button class="btn-card-toggle" data-toggle-target="card-worker-self-settings" title="Collapse / Expand Section">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </button>
+                </div>
+                <div class="collapsible-body">
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px;">
+                    <div style="padding: 12px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);">
+                        <label for="worker-self-alias-input" style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 6px;">My Device Alias / Name</label>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="text" id="worker-self-alias-input" placeholder="e.g. My MacBook Worker" style="flex: 1; padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: #fff; font-size: 0.85rem;">
+                            <button class="btn btn-primary" id="btn-save-worker-self-alias" style="padding: 6px 14px; font-size: 0.82rem;">💾 Save</button>
+                        </div>
+                    </div>
+                    <div style="padding: 12px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); display: flex; justify-content: space-between; align-items: center;">
+                        <div>
+                            <div style="font-weight: 600; font-size: 0.88rem;">Worker Participation Status</div>
+                            <div id="worker-self-status-label" style="font-size: 0.82rem; color: var(--text-muted); margin-top: 2px;">Checking...</div>
+                        </div>
+                        <button class="btn btn-primary" id="btn-toggle-worker-self-status" style="padding: 8px 16px; font-size: 0.84rem;">Toggle Online/Offline</button>
+                    </div>
+                </div>
+                <div id="worker-self-specs-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 14px;">
+                    <div style="padding: 12px; border-radius: 10px; background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.08);">
+                        <div style="font-weight: 600; font-size: 0.86rem; margin-bottom: 6px; color: var(--accent-cyan);">💻 My Hardware Specs</div>
+                        <div id="worker-self-hw-info" style="font-size: 0.82rem; color: var(--text-muted); line-height: 1.6;">Loading...</div>
+                    </div>
+                    <div style="padding: 12px; border-radius: 10px; background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.08);">
+                        <div style="font-weight: 600; font-size: 0.86rem; margin-bottom: 6px; color: var(--accent-emerald);">👑 Connected Host &amp; Cluster</div>
+                        <div id="worker-self-host-info" style="font-size: 0.82rem; color: var(--text-muted); line-height: 1.6;">Loading...</div>
+                    </div>
+                </div>
+                </div><!-- /.collapsible-body -->
+            </div>
+
+            <!-- External AI Providers (Gemini / GPT / Claude) Panel (Host Mode Only) -->
+            <div class="glass-panel card-collapsible manage-card-item" id="card-external-providers" data-card-id="card-external-providers" style="margin-bottom: 18px; padding: 16px 20px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                    <div>
+                        <h3 style="margin: 0;">☁️ External AI Model Providers (<code>.env</code>)</h3>
+                        <span class="sub-text">Attach API keys to run external cloud models (Gemini, OpenAI GPT, Anthropic Claude) directly from Model Selector</span>
+                    </div>
+                    <button class="btn-card-toggle" data-toggle-target="card-external-providers" title="Collapse / Expand Section">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </button>
+                </div>
+                <div class="collapsible-body">
+                <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px;">
+                    <select id="external-provider-select" style="padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.18); background: rgba(0,0,0,0.35); color: #fff; font-size: 0.85rem;">
+                        <option value="gemini">Google Gemini (GEMINI_API_KEY)</option>
+                        <option value="openai">OpenAI GPT (OPENAI_API_KEY)</option>
+                        <option value="claude">Anthropic Claude (ANTHROPIC_API_KEY)</option>
+                    </select>
+                    <input type="password" id="input-external-provider-key" placeholder="Paste provider API key..." style="flex: 1; min-width: 220px; padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: #fff; font-size: 0.85rem;">
+                    <button class="btn btn-primary" id="btn-save-external-provider" style="padding: 7px 14px; font-size: 0.82rem;">Save Key</button>
+                    <button class="btn btn-secondary" id="btn-clear-external-provider" style="padding: 7px 12px; font-size: 0.82rem;" title="Remove selected provider key">Clear</button>
+                </div>
+                <div id="external-providers-status-badges" style="display: flex; flex-wrap: wrap; gap: 10px; font-size: 0.8rem; color: var(--text-muted);">
+                    <span>Gemini: <strong id="status-gemini-key">Not set</strong></span> &nbsp;|&nbsp;
+                    <span>OpenAI GPT: <strong id="status-openai-key">Not set</strong></span> &nbsp;|&nbsp;
+                    <span>Anthropic Claude: <strong id="status-claude-key">Not set</strong></span>
+                </div>
+                </div><!-- /.collapsible-body -->
+            </div>
+
             <!-- Fleet Computers Management Table / Cards -->
-            <div class="fleet-list-panel glass-panel card-collapsible" id="card-fleet">
+            <div class="fleet-list-panel glass-panel card-collapsible manage-card-item" id="card-fleet" data-card-id="card-fleet">
                 <div class="panel-header fleet-header-bar" style="display: flex; justify-content: space-between; align-items: center;">
                     <div>
                         <h3>Connected Edge Computers Management</h3>
@@ -750,7 +910,87 @@
                     </div>
                 </div>
             </div>
+            </div><!-- /#manage-cards-container -->
         </main>
+    </div>
+
+    <!-- MODAL: SYSTEM OTA UPDATE -->
+    <div class="modal-backdrop" id="modal-system-update" style="display: none;">
+        <div class="modal-dialog glass-panel" style="max-width: 520px;">
+            <div class="modal-header">
+                <div class="modal-title-box">
+                    <div class="modal-icon">🔄</div>
+                    <div>
+                        <h3>Orchest OTA Software Update</h3>
+                        <span class="modal-subtitle" id="update-modal-subtitle">Checking GitHub Releases...</span>
+                    </div>
+                </div>
+                <button class="btn-close-modal" id="btn-close-update-modal">✕</button>
+            </div>
+            <div class="modal-body" style="display: flex; flex-direction: column; gap: 12px;">
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 8px; background: rgba(255,255,255,0.04);">
+                    <label for="update-channel-select" style="font-size: 0.86rem; color: var(--text-muted);">Release Channel:</label>
+                    <select id="update-channel-select" style="padding: 6px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.18); background: rgba(0,0,0,0.35); color: #fff; font-size: 0.85rem;">
+                        <option value="stable" selected>Stable (Recommended)</option>
+                        <option value="test">Test / Pre-release (Beta)</option>
+                    </select>
+                </div>
+                <div id="update-modal-status" style="font-size: 0.92rem; line-height: 1.5;"></div>
+                <pre id="update-modal-notes" style="display: none; padding: 10px; border-radius: 6px; background: rgba(0,0,0,0.35); color: #cbd5e1; font-size: 0.82rem; white-space: pre-wrap;"></pre>
+                <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 6px;">
+                    <button class="btn btn-primary" id="btn-apply-system-update" style="display: none; background: #10b981; border: none;">⬇️ Update &amp; Restart Now</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: CONNECT REMOTE / CLOUD / VM / COLAB -->
+    <div class="modal-backdrop" id="modal-remote-connect" style="display: none;">
+        <div class="modal-dialog glass-panel" style="max-width: 680px;">
+            <div class="modal-header">
+                <div class="modal-title-box">
+                    <div class="modal-icon">🌐</div>
+                    <div>
+                        <h3>Connect Remote VM, Google Cloud &amp; Google Colab</h3>
+                        <span class="modal-subtitle">Join cross-network GPUs via Direct TCP or NAT-traversed Reverse Tunnel</span>
+                    </div>
+                </div>
+                <button class="btn-close-modal" id="btn-close-remote-modal">✕</button>
+            </div>
+            <div class="modal-body" style="display: flex; flex-direction: column; gap: 18px;">
+                <div style="padding: 14px; border-radius: 10px; background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(14, 165, 233, 0.25);">
+                    <h4 style="margin: 0 0 8px 0; color: var(--accent-cyan);">1. Direct Remote VM / Google Cloud (Public IP or Tailscale/VPN)</h4>
+                    <div style="display: grid; grid-template-columns: 2fr 1fr 1.5fr; gap: 8px; margin-bottom: 10px;">
+                        <input type="text" id="remote-node-ip" placeholder="IP / Hostname (e.g. 34.87.x.x)" style="padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: #fff;">
+                        <input type="number" id="remote-node-port" value="5555" placeholder="Port" style="padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: #fff;">
+                        <input type="text" id="remote-node-alias" placeholder="Alias (e.g. GCP-T4)" style="padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.25); color: #fff;">
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 12px;">
+                        <button class="btn btn-primary" id="btn-add-remote-node">➕ Probe &amp; Connect Node</button>
+                        <span id="remote-add-status" style="font-size: 0.85rem; color: var(--text-muted);"></span>
+                    </div>
+                </div>
+
+                <div style="padding: 14px; border-radius: 10px; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.25);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px;">
+                        <h4 style="margin: 0; color: var(--accent-emerald);">2. Google Colab / Behind-NAT Worker (Reverse Tunnel)</h4>
+                        <div style="display: flex; gap: 6px;">
+                            <button class="btn btn-primary" id="btn-start-public-tunnel" style="padding: 6px 12px; font-size: 0.82rem; background: #10b981; border: none;">🚀 Start Public Tunnel</button>
+                            <button class="btn btn-secondary" id="btn-stop-public-tunnel" style="padding: 6px 12px; font-size: 0.82rem; display: none;">⏹ Stop Tunnel</button>
+                        </div>
+                    </div>
+                    <p style="margin: 0 0 8px 0; font-size: 0.86rem; color: var(--text-muted);">
+                        Click <strong>Start Public Tunnel</strong> to expose port 8000 via Cloudflare Tunnel automatically (no manual CLI needed), then copy &amp; run this command on Google Colab or any NAT'd VM:
+                    </p>
+                    <div id="public-tunnel-url-box" style="margin-bottom: 8px; font-size: 0.85rem; color: #34d399; display: none;"></div>
+                    <pre id="remote-colab-cmd" style="margin: 0 0 8px 0; padding: 10px; border-radius: 6px; background: rgba(0,0,0,0.4); color: #a7f3d0; font-size: 0.8rem; overflow-x: auto; white-space: pre-wrap;">Loading...</pre>
+                    <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem; color: var(--text-muted);">
+                        <div>Token status: <strong id="remote-token-status">Checking...</strong> &nbsp;|&nbsp; Active tunnels: <strong id="remote-tunnel-count">0</strong></div>
+                        <button class="btn btn-secondary" id="btn-copy-colab-cmd" style="padding: 4px 10px; font-size: 0.78rem;">📋 Copy Command</button>
+                    </div>
+                </div>
+            </div>
+        </div>
     </div>
 
     <!-- MODAL 1: PREFILL & DECODE ANALYTICAL BREAKDOWN MODAL -->

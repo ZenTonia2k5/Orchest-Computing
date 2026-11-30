@@ -1,0 +1,129 @@
+name: Build & Publish OTA Release + Native Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-ota-archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build OTA tarball and version.json
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          echo "$VER" > OC/VERSION
+          if [[ "$TAG" == *"-"* ]]; then
+            NOTES="Test / Pre-release build ${TAG}"
+          else
+            NOTES="Release ${TAG}"
+          fi
+          mkdir -p dist
+          python OC/scripts/build_release.py \
+            --version "$VER" \
+            --output-dir dist \
+            --download-base-url "https://github.com/${{ github.repository }}/releases/download/${TAG}" \
+            --notes "$NOTES"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ota-archive
+          path: dist/*
+
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Generate icon and compile Orchest-Computing-Windows.exe
+        shell: pwsh
+        run: |
+          pip install pyinstaller
+          python OC/scripts/make_app_icon.py --png orchest.png --ico orchest.ico
+          pyinstaller --onefile --icon=orchest.ico --name "Orchest-Computing-Windows" OC/scripts/launcher_entry.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/Orchest-Computing-Windows.exe
+
+  build-macos-app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build Orchest Computing.app & zip
+        run: |
+          python3 OC/scripts/make_app_icon.py --png orchest.png
+          APP="Orchest Computing.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cat > "$APP/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Orchest Computing</string>
+            <key>CFBundleDisplayName</key><string>Orchest Computing</string>
+            <key>CFBundleIdentifier</key><string>com.hcmut.orchest-computing</string>
+            <key>CFBundleVersion</key><string>${GITHUB_REF_NAME#v}</string>
+            <key>CFBundleExecutable</key><string>OrchestComputing</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+          </dict>
+          </plist>
+          PLIST
+          mkdir -p AppIcon.iconset
+          sips -z 16 16     orchest.png --out AppIcon.iconset/icon_16x16.png
+          sips -z 32 32     orchest.png --out AppIcon.iconset/icon_16x16@2x.png
+          sips -z 32 32     orchest.png --out AppIcon.iconset/icon_32x32.png
+          sips -z 64 64     orchest.png --out AppIcon.iconset/icon_32x32@2x.png
+          sips -z 128 128   orchest.png --out AppIcon.iconset/icon_128x128.png
+          sips -z 256 256   orchest.png --out AppIcon.iconset/icon_128x128@2x.png
+          sips -z 256 256   orchest.png --out AppIcon.iconset/icon_256x256.png
+          iconutil -c icns AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
+          cat > "$APP/Contents/MacOS/OrchestComputing" <<'LAUNCHER'
+          #!/usr/bin/env bash
+          ORCHEST_BIN="$HOME/.local/bin/orchest-host"
+          if lsof -iTCP:8000 -sTCP:LISTEN >/dev/null 2>&1; then
+            open "http://localhost:8000"
+          elif [ -x "$ORCHEST_BIN" ]; then
+            osascript -e 'tell application "Terminal" to do script "$HOME/.local/bin/orchest-host"' -e 'tell application "Terminal" to activate'
+          else
+            osascript -e 'tell application "Terminal" to do script "curl -fsSL https://raw.githubusercontent.com/ZenTonia2k5/Orchest-Computing/main/install.sh | bash && $HOME/.local/bin/orchest-host"' -e 'tell application "Terminal" to activate'
+          fi
+          LAUNCHER
+          chmod +x "$APP/Contents/MacOS/OrchestComputing"
+          mkdir -p dist
+          zip -r -y "dist/Orchest-Computing-macOS.zip" "$APP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-installer
+          path: dist/Orchest-Computing-macOS.zip
+
+  publish-release:
+    needs: [build-ota-archive, build-windows-exe, build-macos-app]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ contains(github.ref_name, '-') && format('Test Build {0}', github.ref_name) || format('Release {0}', github.ref_name) }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            artifacts/ota-archive/*
+            artifacts/windows-installer/*
+            artifacts/macos-installer/*
+          generate_release_notes: true

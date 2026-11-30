@@ -7,7 +7,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let activeStrategy = 'auto';
     let currentClusterNodes = [];
     let currentSlicePlan = [];
-    let activeModelName = 'Qwen/Qwen2.5-0.5B-Instruct';
+    let activeModelName = '';
     let modelConfigs = {
         "Qwen/Qwen2.5-0.5B-Instruct": { num_layers: 24 },
         "Qwen/Qwen2.5-1.5B-Instruct": { num_layers: 28 },
@@ -78,9 +78,10 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // 1. Navigation Switcher (Host vs Worker vs Manage Fleet)
-    const btnHost = document.getElementById('btn-mode-host');
-    const btnWorker = document.getElementById('btn-mode-worker');
+    // 1. Navigation Switcher (Animated Host <-> Worker Toggle + Independent Manage Fleet)
+    const btnModeToggle = document.getElementById('btn-mode-toggle');
+    const modeCurrentLabel = document.getElementById('mode-current-label');
+    const modeHoverHint = document.getElementById('mode-hover-hint');
     const btnManage = document.getElementById('btn-mode-manage');
 
     const viewHost = document.getElementById('view-host');
@@ -88,41 +89,285 @@ document.addEventListener('DOMContentLoaded', () => {
     const viewManage = document.getElementById('view-manage');
     const headerBadge = document.getElementById('header-status-badge');
 
-    function switchView(target) {
-        activeView = target;
-        try {
-            localStorage.setItem('orchest_active_mode', target);
-        } catch (e) {}
+    let currentMainMode = 'host'; // 'host' | 'worker'
 
-        [btnHost, btnWorker, btnManage].forEach(b => b.classList.remove('active'));
-        [viewHost, viewWorker, viewManage].forEach(v => v.classList.remove('active'));
-
-        if (target === 'host') {
-            btnHost.classList.add('active');
-            viewHost.classList.add('active');
-            updateHeaderStatus();
-        } else if (target === 'worker') {
-            btnWorker.classList.add('active');
-            viewWorker.classList.add('active');
-            headerBadge.innerText = '⚡ Worker Node Control Active';
-            fetchWorkerMetrics();
-        } else if (target === 'manage') {
-            btnManage.classList.add('active');
-            viewManage.classList.add('active');
-            headerBadge.innerText = '🛠️ Fleet Management Active';
-            renderFleetManagement();
+    function updateModeToggleVisuals() {
+        if (!btnModeToggle) return;
+        if (currentMainMode === 'host') {
+            btnModeToggle.classList.add('is-host');
+            btnModeToggle.classList.remove('is-worker');
+            btnModeToggle.setAttribute('data-mode', 'host');
+            if (modeCurrentLabel) modeCurrentLabel.innerText = '👑 Host Mode';
+            if (modeHoverHint) modeHoverHint.innerText = '⇄ Switch to Worker Mode';
+        } else {
+            btnModeToggle.classList.add('is-worker');
+            btnModeToggle.classList.remove('is-host');
+            btnModeToggle.setAttribute('data-mode', 'worker');
+            if (modeCurrentLabel) modeCurrentLabel.innerText = '⚡ Worker Mode';
+            if (modeHoverHint) modeHoverHint.innerText = '⇄ Switch to Host Mode';
         }
     }
 
-    btnHost.addEventListener('click', () => switchView('host'));
-    btnWorker.addEventListener('click', () => switchView('worker'));
-    btnManage.addEventListener('click', () => switchView('manage'));
+    function switchView(target) {
+        if (target === 'host' || target === 'worker') {
+            currentMainMode = target;
+            try {
+                localStorage.setItem('orchest_active_mode', target);
+            } catch (e) {}
+        }
+        activeView = target;
 
-    // Restore saved mode preference
-    const savedActiveMode = localStorage.getItem('orchest_active_mode') || 'host';
-    if (savedActiveMode !== 'host') {
-        switchView(savedActiveMode);
+        updateModeToggleVisuals();
+        if (btnModeToggle) btnModeToggle.classList.toggle('in-manage', target === 'manage');
+        if (btnManage) btnManage.classList.toggle('active', target === 'manage');
+        [viewHost, viewWorker, viewManage].forEach(v => v && v.classList.remove('active'));
+
+        if (target === 'host') {
+            if (viewHost) viewHost.classList.add('active');
+            updateHeaderStatus();
+        } else if (target === 'worker') {
+            if (viewWorker) viewWorker.classList.add('active');
+            headerBadge.innerText = '⚡ Worker Node Control Active';
+            fetchWorkerMetrics();
+        } else if (target === 'manage') {
+            if (viewManage) viewManage.classList.add('active');
+            const isHostMode = currentMainMode === 'host';
+            headerBadge.innerText = isHostMode ? '🛠️ Cluster & Fleet Management' : '⚙️ Worker Settings';
+            const fleetOverview = document.querySelector('#view-manage .fleet-overview-bar');
+            const cardFleet = document.getElementById('card-fleet');
+            const cardWorkerSelf = document.getElementById('card-worker-self-settings');
+            const dashTokenBox = document.getElementById('dash-token-box');
+            const clusterNameBox = document.getElementById('host-cluster-name-box');
+            const extProvCard = document.getElementById('card-external-providers');
+            if (fleetOverview) fleetOverview.style.display = isHostMode ? 'flex' : 'none';
+            if (cardFleet) cardFleet.style.display = isHostMode ? 'block' : 'none';
+            if (dashTokenBox) dashTokenBox.style.display = isHostMode ? 'block' : 'none';
+            if (clusterNameBox) clusterNameBox.style.display = isHostMode ? 'block' : 'none';
+            if (extProvCard) extProvCard.style.display = isHostMode ? 'block' : 'none';
+            if (cardWorkerSelf) cardWorkerSelf.style.display = isHostMode ? 'none' : 'block';
+            const manageToolbar = document.getElementById('manage-visibility-toolbar');
+            if (manageToolbar) {
+                const chipExt = manageToolbar.querySelector('[data-toggle-target="card-external-providers"]');
+                const chipFleet = manageToolbar.querySelector('[data-toggle-target="card-fleet"]');
+                const chipWorker = manageToolbar.querySelector('[data-toggle-target="card-worker-self-settings"]');
+                if (chipExt) chipExt.style.display = isHostMode ? 'inline-flex' : 'none';
+                if (chipFleet) chipFleet.style.display = isHostMode ? 'inline-flex' : 'none';
+                if (chipWorker) chipWorker.style.display = isHostMode ? 'none' : 'inline-flex';
+            }
+            if (isHostMode) {
+                renderFleetManagement();
+            } else {
+                refreshWorkerSelfSettings();
+            }
+            loadEnvTokensStatus();
+        }
     }
+
+    if (btnModeToggle) {
+        btnModeToggle.addEventListener('click', () => {
+            if (activeView === 'manage') {
+                // While in Manage Fleet, clicking the mode pill returns to the active mode without switching
+                switchView(currentMainMode);
+            } else {
+                const nextMode = currentMainMode === 'host' ? 'worker' : 'host';
+                switchView(nextMode);
+            }
+        });
+    }
+    if (btnManage) {
+        btnManage.addEventListener('click', () => {
+            if (activeView === 'manage') {
+                switchView(currentMainMode);
+            } else {
+                switchView('manage');
+            }
+        });
+    }
+
+    // Restore saved main mode preference (never auto-opens manage subpage)
+    const savedActiveMode = localStorage.getItem('orchest_active_mode');
+    switchView(savedActiveMode === 'worker' ? 'worker' : 'host');
+
+    // Env Tokens Management (.env)
+    async function loadEnvTokensStatus() {
+        try {
+            const res = await fetch('/api/system/env_tokens');
+            if (!res.ok) return;
+            const d = await res.json();
+            const pathEl = document.getElementById('env-file-path-label');
+            const hfEl = document.getElementById('status-hf-token');
+            const dashEl = document.getElementById('status-dash-token');
+            if (pathEl && d.env_path) pathEl.innerText = d.env_path;
+            if (hfEl) {
+                hfEl.innerText = d.hf_token_set ? `✅ Set (${d.hf_token_masked})` : 'Not set';
+                hfEl.style.color = d.hf_token_set ? '#34d399' : 'var(--text-muted)';
+            }
+            if (dashEl) {
+                dashEl.innerText = d.dashboard_token_set ? `✅ Set (${d.dashboard_token_masked})` : 'Not set';
+                dashEl.style.color = d.dashboard_token_set ? '#34d399' : 'var(--text-muted)';
+            }
+            const gemEl = document.getElementById('status-gemini-key');
+            const oaiEl = document.getElementById('status-openai-key');
+            const claudeEl = document.getElementById('status-claude-key');
+            if (gemEl) {
+                gemEl.innerText = d.gemini_key_set ? `✅ ${d.gemini_key_masked}` : 'Not set';
+                gemEl.style.color = d.gemini_key_set ? '#34d399' : 'var(--text-muted)';
+            }
+            if (oaiEl) {
+                oaiEl.innerText = d.openai_key_set ? `✅ ${d.openai_key_masked}` : 'Not set';
+                oaiEl.style.color = d.openai_key_set ? '#34d399' : 'var(--text-muted)';
+            }
+            if (claudeEl) {
+                claudeEl.innerText = d.claude_key_set ? `✅ ${d.claude_key_masked}` : 'Not set';
+                claudeEl.style.color = d.claude_key_set ? '#34d399' : 'var(--text-muted)';
+            }
+        } catch (e) {}
+    }
+
+    async function postEnvTokenUpdate(payload) {
+        try {
+            const res = await fetch('/api/system/env_tokens', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                showToast({ type: 'warn', icon: '⚠️', title: 'Token Error', message: escapeHtml(String(data.detail || 'Failed to save')), duration: 5000 });
+                return;
+            }
+            showToast({ type: 'success', icon: '🔑', title: 'Tokens Updated', message: 'Saved to local .env and applied immediately.', duration: 4000 });
+            loadEnvTokensStatus();
+        } catch (err) {
+            showToast({ type: 'warn', icon: '⚠️', title: 'Token Error', message: escapeHtml(err.message), duration: 5000 });
+        }
+    }
+
+    document.getElementById('btn-save-hf-token')?.addEventListener('click', () => {
+        const inp = document.getElementById('input-hf-token');
+        if (!inp || !inp.value.trim()) return;
+        postEnvTokenUpdate({ hf_token: inp.value.trim() });
+        inp.value = '';
+    });
+    document.getElementById('btn-clear-hf-token')?.addEventListener('click', () => postEnvTokenUpdate({ clear_hf: true }));
+    document.getElementById('btn-save-dash-token')?.addEventListener('click', () => {
+        const inp = document.getElementById('input-dash-token');
+        if (!inp || !inp.value.trim()) return;
+        postEnvTokenUpdate({ dashboard_token: inp.value.trim() });
+        inp.value = '';
+    });
+    document.getElementById('btn-clear-dash-token')?.addEventListener('click', () => postEnvTokenUpdate({ clear_dashboard: true }));
+
+    document.getElementById('btn-save-cluster-name')?.addEventListener('click', async () => {
+        const inp = document.getElementById('input-cluster-name');
+        const name = inp ? inp.value.trim() : '';
+        if (!name) return;
+        const res = await fetch('/api/cluster/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cluster_name: name }),
+        });
+        if (res.ok) {
+            showToast({ type: 'success', icon: '🏷️', title: 'Cluster Name Saved', message: `Cluster renamed to <strong>${escapeHtml(name)}</strong>`, duration: 4000 });
+            fetchCluster();
+        }
+    });
+
+    document.getElementById('btn-save-external-provider')?.addEventListener('click', () => {
+        const prov = document.getElementById('external-provider-select')?.value;
+        const inp = document.getElementById('input-external-provider-key');
+        const val = inp ? inp.value.trim() : '';
+        if (!val) return;
+        const payload = {};
+        if (prov === 'gemini') payload.gemini_key = val;
+        else if (prov === 'openai') payload.openai_key = val;
+        else if (prov === 'claude') payload.claude_key = val;
+        postEnvTokenUpdate(payload);
+        inp.value = '';
+    });
+
+    document.getElementById('btn-clear-external-provider')?.addEventListener('click', () => {
+        const prov = document.getElementById('external-provider-select')?.value;
+        const payload = {};
+        if (prov === 'gemini') payload.clear_gemini = true;
+        else if (prov === 'openai') payload.clear_openai = true;
+        else if (prov === 'claude') payload.clear_claude = true;
+        postEnvTokenUpdate(payload);
+    });
+
+    async function refreshWorkerSelfSettings() {
+        try {
+            const res = await fetch('/api/worker/status');
+            if (!res.ok) return;
+            const d = await res.json();
+            const aliasInp = document.getElementById('worker-self-alias-input');
+            const statusLbl = document.getElementById('worker-self-status-label');
+            const toggleBtn = document.getElementById('btn-toggle-worker-self-status');
+            const hwInfoEl = document.getElementById('worker-self-hw-info');
+            const hostInfoEl = document.getElementById('worker-self-host-info');
+            if (aliasInp && !aliasInp.value) {
+                aliasInp.value = d.alias || d.node_id || '';
+                aliasInp.dataset.nodeId = d.node_id || '';
+            }
+            const online = d.worker_status && d.worker_status !== 'OFFLINE';
+            if (statusLbl) {
+                statusLbl.innerHTML = online
+                    ? `<span style="color:#34d399; font-weight:600;">🟢 Online (${d.worker_status})</span>`
+                    : `<span style="color:#94a3b8;">⚪ Offline</span>`;
+            }
+            if (toggleBtn) {
+                toggleBtn.innerText = online ? 'Go Offline' : 'Go Online';
+                toggleBtn.dataset.nextAction = online ? 'stop' : 'start';
+            }
+            if (hwInfoEl) {
+                const gpu = (d.gpus && d.gpus.length > 0) ? d.gpus[0] : null;
+                const gpuTxt = gpu ? `${gpu.name} (${gpu.vram_free_mb}/${gpu.vram_total_mb} MB • ${gpu.estimated_tflops} TFLOPs)` : 'CPU Only';
+                hwInfoEl.innerHTML = `
+                    <div><strong>Node ID:</strong> <span class="mono">${escapeHtml(d.node_id || '')}</span></div>
+                    <div><strong>Address:</strong> ${escapeHtml(d.ip_address || '')}:${d.tcp_port || 5555}</div>
+                    <div><strong>OS / CPU:</strong> ${escapeHtml(d.os_system || '')} • ${escapeHtml(d.cpu_model || '')} (${d.cpu_cores_logical || 0} threads)</div>
+                    <div><strong>RAM:</strong> ${Math.round(d.ram_available_mb || 0)} / ${Math.round(d.ram_total_mb || 0)} MB free</div>
+                    <div><strong>Accelerator:</strong> ${escapeHtml(gpuTxt)}</div>
+                `;
+            }
+            if (hostInfoEl) {
+                const ch = d.connected_host || {};
+                hostInfoEl.innerHTML = `
+                    <div><strong>Cluster Name:</strong> <span style="color:#38bdf8; font-weight:600;">${escapeHtml(ch.cluster_name || 'Orchest Swarm Cluster')}</span></div>
+                    <div><strong>Host ID:</strong> <span class="mono">${escapeHtml(ch.host_id || 'host_master')}</span></div>
+                    <div><strong>Host Address:</strong> ${escapeHtml(ch.host_ip || '127.0.0.1')}:${ch.dashboard_port || 8000}</div>
+                    <div><strong>Link Type:</strong> ${ch.is_remote ? '🌐 Remote / Cross-Network' : '🏠 Local / Same Machine'}</div>
+                `;
+            }
+        } catch (e) {}
+    }
+
+    document.getElementById('btn-save-worker-self-alias')?.addEventListener('click', async () => {
+        const inp = document.getElementById('worker-self-alias-input');
+        const alias = inp ? inp.value.trim() : '';
+        if (!alias) return;
+        const stRes = await fetch('/api/worker/status').then(r => r.json()).catch(() => ({}));
+        const nodeId = inp?.dataset.nodeId || stRes.node_id;
+        if (!nodeId) return;
+        const res = await fetch('/api/node/update', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ node_id: nodeId, alias }),
+        });
+        if (res.ok) {
+            showToast({ type: 'success', icon: '💾', title: 'Saved', message: `Worker name updated to <strong>${escapeHtml(alias)}</strong>`, duration: 4000 });
+        }
+    });
+
+    document.getElementById('btn-toggle-worker-self-status')?.addEventListener('click', async (e) => {
+        const action = e.currentTarget.dataset.nextAction || 'start';
+        await fetch('/api/worker/toggle', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action }),
+        });
+        await refreshWorkerSelfSettings();
+    });
 
     // ---------------------------------------------------------
     // Component Collapsible & Visibility Toolbar Handlers
@@ -192,7 +437,6 @@ document.addEventListener('DOMContentLoaded', () => {
         strategyRatioBtn.classList.remove('active');
         ratioConfigPanel.style.display = 'none';
         partitionLabel.innerText = 'Partition Model (Auto DP)';
-        debounceApplyPartition();
     });
 
     strategyRatioBtn.addEventListener('click', () => {
@@ -202,16 +446,14 @@ document.addEventListener('DOMContentLoaded', () => {
         ratioConfigPanel.style.display = 'block';
         partitionLabel.innerText = 'Apply Ratio Partition';
         syncRatioSlidersForNodes(true);
-        debounceApplyPartition();
     });
 
     modelSelector.addEventListener('change', () => {
         activeModelName = modelSelector.value;
-        const shortName = activeModelName.split('/').pop();
+        const shortName = activeModelName ? activeModelName.split('/').pop() : 'None';
         const chatTitle = document.getElementById('chat-active-model-title');
         if (chatTitle) chatTitle.innerText = `${shortName} Swarm Chat`;
         updateLayerAllocationPreview();
-        debounceApplyPartition();
     });
 
     function getModelTotalLayers() {
@@ -539,7 +781,18 @@ document.addEventListener('DOMContentLoaded', () => {
             const data = await res.json();
 
             if (data.model_configs) modelConfigs = data.model_configs;
-            if (data.active_model) activeModelName = data.active_model;
+            if (data.cluster_name) {
+                const cInp = document.getElementById('input-cluster-name');
+                if (cInp && document.activeElement !== cInp) cInp.value = data.cluster_name;
+            }
+            if (data.active_model) {
+                activeModelName = data.active_model;
+                const sel = document.getElementById('model-selector');
+                if (sel && sel.value !== activeModelName) {
+                    const hasOpt = Array.from(sel.options).some(o => o.value === activeModelName);
+                    if (hasOpt) sel.value = activeModelName;
+                }
+            }
             if (data.node_configs) nodeConfigs = data.node_configs;
 
             const prevCount = currentClusterNodes.length;
@@ -972,8 +1225,21 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    async function applyPartitionModel(showAnimation = true) {
-        const modelName = document.getElementById('model-selector').value;
+    async function applyPartitionModel(showAnimation = true, explicit = false) {
+        const selector = document.getElementById('model-selector');
+        const modelName = selector ? selector.value : '';
+        if (!modelName) {
+            if (explicit) {
+                showToast({
+                    type: 'info',
+                    icon: 'ℹ️',
+                    title: 'Chưa chọn mô hình',
+                    message: 'Vui lòng chọn một mô hình có sẵn hoặc mô hình muốn tải trong danh sách AI Model Option.',
+                    duration: 5000
+                });
+            }
+            return;
+        }
         const totalLayers = getModelTotalLayers();
         const chatTitle = document.getElementById('chat-active-model-title');
         if (chatTitle) chatTitle.innerText = `${modelName.split('/').pop()} Swarm Chat`;
@@ -1010,35 +1276,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (data.slice_plan) {
                 currentSlicePlan = data.slice_plan || [];
-                if (showAnimation) {
-                    data.slice_plan.forEach(s => { s.node.download_pct = 35; });
-                    renderHostView(data);
-                    renderVisualExecutionMap(data.slice_plan, getEffectiveActiveNodes());
-
-                    setTimeout(() => {
-                        data.slice_plan.forEach(s => { s.node.download_pct = 70; });
-                        renderHostView(data);
-                        renderVisualExecutionMap(data.slice_plan, getEffectiveActiveNodes());
-                    }, 400);
-
-                    setTimeout(() => {
-                        data.slice_plan.forEach(s => { s.node.download_pct = 100; });
-                        renderHostView(data);
-                        renderVisualExecutionMap(data.slice_plan, getEffectiveActiveNodes());
-                    }, 800);
-                } else {
-                    renderHostView(data);
-                    renderVisualExecutionMap(data.slice_plan, getEffectiveActiveNodes());
-                }
+                renderHostView(data);
+                renderVisualExecutionMap(data.slice_plan, getEffectiveActiveNodes());
+                fetchInstalledModels(false);
             }
         } catch (err) {
             console.error('Partition error:', err);
         }
     }
 
-    // 6. Trigger Partition Model
+    // 6. Trigger Partition Model (only installs/dispatches when user explicitly clicks Apply Partition)
     document.getElementById('btn-run-dp').addEventListener('click', () => {
-        applyPartitionModel(true);
+        applyPartitionModel(true, true);
     });
 
     // ---------------------------------------------------------
@@ -1743,7 +1992,222 @@ document.addEventListener('DOMContentLoaded', () => {
     // ---------------------------------------------------------
     // 9. MANAGE FLEET TAB: PC Cards, Rename, Save, On/Off, Delete
     // ---------------------------------------------------------
+    // OTA System Update Checker & Applier
+    // ---------------------------------------------------------
+    const btnCheckUpdates = document.getElementById('btn-hdr-check-updates');
+    const updateModal = document.getElementById('modal-system-update');
+    const btnCloseUpdate = document.getElementById('btn-close-update-modal');
+    const btnApplyUpdate = document.getElementById('btn-apply-system-update');
+    const updateChannelSelect = document.getElementById('update-channel-select');
+    const hdrVersionEl = document.getElementById('hdr-app-version');
+
+    (async function loadSystemVersion() {
+        try {
+            const r = await fetch('/api/system/version');
+            if (r.ok) {
+                const d = await r.json();
+                if (hdrVersionEl && d.version) hdrVersionEl.innerText = `v${d.version}`;
+            }
+        } catch (e) {}
+    })();
+
+    async function runUpdateCheck() {
+        const channel = updateChannelSelect ? updateChannelSelect.value : 'stable';
+        const sub = document.getElementById('update-modal-subtitle');
+        const st = document.getElementById('update-modal-status');
+        const notes = document.getElementById('update-modal-notes');
+        sub.innerText = `Checking ${channel === 'test' ? 'Test / Pre-release' : 'Stable'} channel...`;
+        st.innerText = 'Contacting update server...';
+        notes.style.display = 'none';
+        btnApplyUpdate.style.display = 'none';
+
+        try {
+            const res = await fetch(`/api/system/update/check?channel=${encodeURIComponent(channel)}`);
+            const data = await res.json();
+            if (!res.ok) {
+                sub.innerText = 'Check Failed';
+                st.innerText = `❌ ${data.detail || 'Could not reach release server.'}`;
+                return;
+            }
+            if (data.update_available) {
+                sub.innerText = data.channel_switch
+                    ? `Switch to ${channel}: v${data.latest_version}`
+                    : `New ${channel} version: v${data.latest_version}`;
+                st.innerHTML = `Current: <strong>v${data.current_version}</strong> → ${data.channel_switch ? `Target (${channel})` : `Latest (${channel})`}: <strong style="color:#34d399;">v${data.latest_version}</strong><br>SHA256 checksum verified on install. Your <code>models/</code> and fleet config will be preserved.`;
+                if (data.release_notes) {
+                    notes.innerText = data.release_notes;
+                    notes.style.display = 'block';
+                }
+                btnApplyUpdate.innerText = data.channel_switch ? '🔀 Switch & Restart Now' : '⬇️ Update & Restart Now';
+                btnApplyUpdate.style.display = 'inline-block';
+            } else {
+                sub.innerText = `Up to date (v${data.current_version} • ${channel})`;
+                st.innerText = `✅ You are running the latest version on the ${channel} channel (v${data.current_version}).`;
+            }
+        } catch (err) {
+            sub.innerText = 'Check Error';
+            st.innerText = `❌ ${err.message}`;
+        }
+    }
+
+    if (btnCloseUpdate && updateModal) {
+        btnCloseUpdate.addEventListener('click', () => { updateModal.style.display = 'none'; });
+    }
+    if (updateChannelSelect) {
+        updateChannelSelect.addEventListener('change', runUpdateCheck);
+    }
+    if (btnCheckUpdates && updateModal) {
+        btnCheckUpdates.addEventListener('click', async () => {
+            updateModal.style.display = 'flex';
+            await runUpdateCheck();
+        });
+    }
+    if (btnApplyUpdate) {
+        btnApplyUpdate.addEventListener('click', async () => {
+            const channel = updateChannelSelect ? updateChannelSelect.value : 'stable';
+            const st = document.getElementById('update-modal-status');
+            btnApplyUpdate.disabled = true;
+            btnApplyUpdate.innerText = '⏳ Downloading & Verifying...';
+            try {
+                const res = await fetch('/api/system/update/apply', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ channel }),
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    st.innerText = `❌ Update aborted: ${data.detail || 'Unknown error'}`;
+                    btnApplyUpdate.disabled = false;
+                    btnApplyUpdate.innerText = '⬇️ Update & Restart Now';
+                    return;
+                }
+                st.innerText = `✅ Updated to v${data.to_version}${data.deps_updated ? ' (dependencies updated)' : ''}. Restarting Orchest...`;
+                btnApplyUpdate.style.display = 'none';
+                setTimeout(async () => {
+                    for (let i = 0; i < 20; i++) {
+                        try {
+                            const ping = await fetch('/api/system/version');
+                            if (ping.ok) { window.location.reload(); return; }
+                        } catch (e) {}
+                        await new Promise(r => setTimeout(r, 1000));
+                    }
+                    window.location.reload();
+                }, 1500);
+            } catch (err) {
+                st.innerText = `❌ ${err.message}`;
+                btnApplyUpdate.disabled = false;
+                btnApplyUpdate.innerText = '⬇️ Update & Restart Now';
+            }
+        });
+    }
+
+    // ---------------------------------------------------------
     document.getElementById('btn-refresh-fleet').addEventListener('click', fetchCluster);
+
+    const remoteModal = document.getElementById('modal-remote-connect');
+    const btnOpenRemote = document.getElementById('btn-open-remote-modal');
+    const btnCloseRemote = document.getElementById('btn-close-remote-modal');
+    const btnStartTunnel = document.getElementById('btn-start-public-tunnel');
+    const btnStopTunnel = document.getElementById('btn-stop-public-tunnel');
+    const btnCopyColab = document.getElementById('btn-copy-colab-cmd');
+
+    async function refreshRemoteModalInfo() {
+        try {
+            const r = await fetch('/api/cluster/remote_info');
+            const info = await r.json();
+            document.getElementById('remote-colab-cmd').innerText = info.colab_command || '';
+            document.getElementById('remote-token-status').innerText = info.token_valid ? '✅ Configured (Valid)' : '⚠️ Auto-generated on Tunnel Start';
+            document.getElementById('remote-tunnel-count').innerText = (info.active_tunnels || []).length;
+
+            const pt = info.public_tunnel || {};
+            const urlBox = document.getElementById('public-tunnel-url-box');
+            if (pt.running && pt.public_url) {
+                urlBox.style.display = 'block';
+                urlBox.innerHTML = `🌐 Public URL Active: <strong>${pt.public_url}</strong>`;
+                if (btnStartTunnel) btnStartTunnel.style.display = 'none';
+                if (btnStopTunnel) btnStopTunnel.style.display = 'inline-block';
+            } else {
+                urlBox.style.display = 'none';
+                if (btnStartTunnel) btnStartTunnel.style.display = 'inline-block';
+                if (btnStopTunnel) btnStopTunnel.style.display = 'none';
+            }
+        } catch (e) {
+            document.getElementById('remote-colab-cmd').innerText = 'Failed to fetch remote info.';
+        }
+    }
+
+    if (btnOpenRemote && remoteModal) {
+        btnOpenRemote.addEventListener('click', async () => {
+            remoteModal.style.display = 'flex';
+            await refreshRemoteModalInfo();
+        });
+    }
+    if (btnStartTunnel) {
+        btnStartTunnel.addEventListener('click', async () => {
+            btnStartTunnel.disabled = true;
+            btnStartTunnel.innerText = '⏳ Starting Tunnel...';
+            try {
+                const res = await fetch('/api/tunnel/public/start', { method: 'POST' });
+                const data = await res.json();
+                if (!res.ok) {
+                    alert(`Failed to start tunnel: ${data.detail || 'Unknown error'}`);
+                } else {
+                    await refreshRemoteModalInfo();
+                }
+            } catch (err) {
+                alert(`Tunnel error: ${err.message}`);
+            } finally {
+                btnStartTunnel.disabled = false;
+                btnStartTunnel.innerText = '🚀 Start Public Tunnel';
+            }
+        });
+    }
+    if (btnStopTunnel) {
+        btnStopTunnel.addEventListener('click', async () => {
+            await fetch('/api/tunnel/public/stop', { method: 'POST' });
+            await refreshRemoteModalInfo();
+        });
+    }
+    if (btnCopyColab) {
+        btnCopyColab.addEventListener('click', async () => {
+            const txt = document.getElementById('remote-colab-cmd').innerText;
+            try {
+                await navigator.clipboard.writeText(txt);
+                btnCopyColab.innerText = '✅ Copied!';
+                setTimeout(() => { btnCopyColab.innerText = '📋 Copy Command'; }, 1500);
+            } catch (e) {}
+        });
+    }
+    if (btnCloseRemote && remoteModal) {
+        btnCloseRemote.addEventListener('click', () => { remoteModal.style.display = 'none'; });
+    }
+    const btnAddRemote = document.getElementById('btn-add-remote-node');
+    if (btnAddRemote) {
+        btnAddRemote.addEventListener('click', async () => {
+            const ip = document.getElementById('remote-node-ip').value.trim();
+            const port = parseInt(document.getElementById('remote-node-port').value || '5555', 10);
+            const alias = document.getElementById('remote-node-alias').value.trim() || null;
+            const statusEl = document.getElementById('remote-add-status');
+            if (!ip) { statusEl.innerText = 'Please enter IP or hostname.'; return; }
+            statusEl.innerText = 'Probing node...';
+            try {
+                const res = await fetch('/api/cluster/add_node', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ip_address: ip, tcp_port: port, alias }),
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    statusEl.innerText = `❌ ${data.detail || 'Connection failed'}`;
+                } else {
+                    statusEl.innerText = `✅ Connected! RTT: ${data.rtt_ms} ms`;
+                    await fetchCluster();
+                }
+            } catch (err) {
+                statusEl.innerText = `❌ ${err.message}`;
+            }
+        });
+    }
 
     function renderFleetManagement() {
         const container = document.getElementById('fleet-nodes-container');
@@ -1809,6 +2273,15 @@ document.addEventListener('DOMContentLoaded', () => {
                             <span class="prop-label">IP & Port:</span>
                             <span class="prop-val">${n.ip_address}:${n.tcp_port || 5555}</span>
                         </div>
+                        <div class="fleet-prop-row">
+                            <span class="prop-label">Link Mode:</span>
+                            <span class="prop-val">${n.connection_mode === 'reverse_tunnel' ? '🚇 Reverse Tunnel (NAT/Colab)' : (n.connection_mode === 'direct' ? '☁️ Direct Cloud/VM' : '🏠 Local LAN')}</span>
+                        </div>
+                        ${n.app_version ? `
+                        <div class="fleet-prop-row">
+                            <span class="prop-label">Version:</span>
+                            <span class="prop-val">${n.version_mismatch ? `<span style="color: #fbbf24; font-weight: 600;">⚠️ v${n.app_version} (Mismatch!)</span>` : `✅ v${n.app_version}`}</span>
+                        </div>` : ''}
                         <div class="fleet-prop-row">
                             <span class="prop-label">Compute Device:</span>
                             <span class="prop-val">${devName}</span>
@@ -2328,6 +2801,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const data = await resp.json();
 
             const models = data.models || [];
+            syncInstalledModelsToSelector(models);
             if (hdrCountBadge) {
                 hdrCountBadge.textContent = models.length;
             }
@@ -2352,6 +2826,33 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    function syncInstalledModelsToSelector(models) {
+        const selector = document.getElementById('model-selector');
+        if (!selector || !Array.isArray(models)) return;
+        const readyNames = new Set(
+            models.filter(m => m && m.name && m.status === 'Ready').map(m => m.name)
+        );
+        Array.from(selector.options).forEach(opt => {
+            if (!opt.value) return;
+            const baseLabel = opt.dataset.baseLabel || opt.textContent.replace(/^✅ \[Installed\] /, '');
+            opt.dataset.baseLabel = baseLabel;
+            if (readyNames.has(opt.value)) {
+                opt.textContent = `✅ [Installed] ${baseLabel}`;
+            } else {
+                opt.textContent = baseLabel;
+            }
+        });
+        readyNames.forEach(name => {
+            const exists = Array.from(selector.options).some(o => o.value === name);
+            if (!exists) {
+                const opt = document.createElement('option');
+                opt.value = name;
+                opt.textContent = `✅ [Installed] ${name}`;
+                selector.insertBefore(opt, selector.options[1] || null);
+            }
+        });
+    }
+
     function renderInstalledModels(models, baseDir) {
         if (!installedList) return;
         if (!models || models.length === 0) {
@@ -2368,8 +2869,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         installedList.innerHTML = models.map(m => {
-            const statusClass = m.status === 'Ready' ? 'pill-status-ready' : (m.status === 'Config Only' ? 'pill-status-config' : 'pill-status-incomplete');
-            const statusIcon = m.status === 'Ready' ? '✅' : (m.status === 'Config Only' ? '📋' : '⚠️');
+            const statusClass = m.status === 'Ready'
+                ? 'pill-status-ready'
+                : (m.status === 'Installing' ? 'pill-status-config' : (m.status === 'Config Only' ? 'pill-status-config' : 'pill-status-incomplete'));
+            const statusIcon = m.status === 'Ready'
+                ? '✅'
+                : (m.status === 'Installing' ? '⏳' : (m.status === 'Config Only' ? '📋' : '⚠️'));
 
             return `
                 <div class="installed-model-card" data-model-name="${m.name}">
@@ -2416,11 +2921,15 @@ document.addEventListener('DOMContentLoaded', () => {
                                 <span>${m.dtype}</span>
                             </span>
                         ` : ''}
-                        <span class="model-pill ${statusClass}" title="Model Status">
+                        <span class="model-pill ${statusClass} ${m.status === 'Installing' ? 'btn-inspect-install-progress' : ''}"
+                              style="${m.status === 'Installing' ? 'cursor: pointer; border: 1px solid rgba(56,189,248,0.5);' : ''}"
+                              title="${m.status === 'Installing' ? 'Click to view per-worker download % and ETA' : 'Model Status'}">
                             <span>${statusIcon}</span>
-                            <span>${m.status}</span>
+                            <span>${m.status}${m.status === 'Installing' ? ' (View %)' : ''}</span>
                         </span>
                     </div>
+
+                    ${m.status === 'Installing' ? `<div class="install-progress-drawer" style="display: none; margin-top: 10px; padding: 10px; border-radius: 8px; background: rgba(0,0,0,0.3); border: 1px solid rgba(56,189,248,0.2);">Loading worker progress...</div>` : ''}
 
                     <div class="installed-model-footer">
                         <span style="font-family: var(--font-mono); font-size: 0.72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 650px;" title="${m.path}">
@@ -2430,6 +2939,86 @@ document.addEventListener('DOMContentLoaded', () => {
                 </div>
             `;
         }).join('');
+
+        // Attach Installing progress inspector
+        let progressTimer = null;
+        async function refreshInstallDrawer(drawer) {
+            try {
+                const r = await fetch('/api/models/install_progress');
+                if (!r.ok) return;
+                const d = await r.json();
+                const workers = d.workers || [];
+                const ov = d.overall || {};
+                const ovEta = (ov.eta_seconds !== null && ov.eta_seconds !== undefined)
+                    ? `ETA ~${ov.eta_seconds}s`
+                    : (ov.percent >= 100 ? 'Done' : 'Calculating...');
+                const ovSize = ov.total_mb > 0 ? `${ov.downloaded_mb} / ${ov.total_mb} MB` : `${ov.downloaded_mb || 0} MB`;
+                const ovHtml = `
+                    <div style="margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid rgba(255,255,255,0.1);">
+                        <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; font-size: 0.86rem;">
+                            <span><strong>📊 Overall Cluster Progress</strong></span>
+                            <span><strong>${ov.percent ?? 0}%</strong> • ${ovSize} • ${ov.speed_mb_s ?? 0} MB/s • <strong>${ovEta}</strong></span>
+                        </div>
+                        <div style="height: 8px; border-radius: 999px; background: rgba(255,255,255,0.12); overflow: hidden; margin-bottom: 3px;">
+                            <div style="width: ${Math.min(100, Math.max(0, ov.percent || 0))}%; height: 100%; background: linear-gradient(90deg, #6366f1, #38bdf8, #10b981); transition: width 0.4s;"></div>
+                        </div>
+                        <div style="font-size: 0.72rem; color: var(--text-muted);">
+                            Layers installed: ${ov.layers_installed ?? 0} / ${ov.layers_total ?? 0} layers
+                        </div>
+                    </div>
+                `;
+                const workersHtml = workers.map(w => {
+                    const etaTxt = (w.eta_seconds !== null && w.eta_seconds !== undefined)
+                        ? `ETA ~${w.eta_seconds}s`
+                        : (w.stage_state === 'ready' ? 'Done' : 'Calculating...');
+                    const sizeTxt = w.total_mb > 0 ? `${w.downloaded_mb} / ${w.total_mb} MB` : `${w.downloaded_mb} MB`;
+                    return `
+                        <div style="margin-bottom: 8px; font-size: 0.80rem;">
+                            <div style="display: flex; justify-content: space-between; margin-bottom: 3px;">
+                                <span><strong>${w.alias || w.node_id}</strong> (${w.ip_address})</span>
+                                <span>${w.percent}% • ${sizeTxt} • ${w.speed_mb_s} MB/s • <strong>${etaTxt}</strong></span>
+                            </div>
+                            <div style="height: 6px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; margin-bottom: 2px;">
+                                <div style="width: ${Math.min(100, Math.max(0, w.percent))}%; height: 100%; background: linear-gradient(90deg, #38bdf8, #10b981); transition: width 0.4s;"></div>
+                            </div>
+                            <div style="font-size: 0.70rem; color: var(--text-muted);">
+                                Layers: ${w.layers_installed ?? 0} / ${w.layers_total ?? 0} layers
+                            </div>
+                        </div>
+                    `;
+                }).join('') || '<div style="font-size:0.82rem; color: var(--text-muted);">No active workers.</div>';
+                drawer.innerHTML = ovHtml + workersHtml;
+                if (!d.installing && progressTimer) {
+                    clearInterval(progressTimer);
+                    progressTimer = null;
+                }
+            } catch (e) {}
+        }
+
+        installedList.querySelectorAll('.btn-inspect-install-progress').forEach(pill => {
+            pill.addEventListener('click', () => {
+                const card = pill.closest('.installed-model-card');
+                const drawer = card ? card.querySelector('.install-progress-drawer') : null;
+                if (!drawer) return;
+                const isHidden = drawer.style.display === 'none';
+                drawer.style.display = isHidden ? 'block' : 'none';
+                if (isHidden) {
+                    refreshInstallDrawer(drawer);
+                    if (progressTimer) clearInterval(progressTimer);
+                    progressTimer = setInterval(() => {
+                        if (!modalInstalled || modalInstalled.style.display === 'none') {
+                            clearInterval(progressTimer);
+                            progressTimer = null;
+                            return;
+                        }
+                        refreshInstallDrawer(drawer);
+                    }, 1500);
+                } else if (progressTimer) {
+                    clearInterval(progressTimer);
+                    progressTimer = null;
+                }
+            });
+        });
 
         // Attach Select buttons
         installedList.querySelectorAll('.btn-select-installed-model').forEach(btn => {
@@ -2466,6 +3055,17 @@ document.addEventListener('DOMContentLoaded', () => {
         // Attach Delete buttons
         installedList.querySelectorAll('.btn-delete-installed-model').forEach(btn => {
             btn.addEventListener('click', async () => {
+                if (currentEngineEnabled) {
+                    showToast({
+                        type: 'warn',
+                        icon: '⚠️',
+                        title: 'Đang chạy Swarm Inference',
+                        message: 'Vui lòng bấm <strong>Stop / Standby Mode</strong> để tắt inference trước khi xóa mô hình!',
+                        duration: 6000
+                    });
+                    return;
+                }
+
                 const modelPath = btn.getAttribute('data-delete-path');
                 const modelName = btn.getAttribute('data-delete-name');
                 if (!modelPath) return;
@@ -2480,18 +3080,30 @@ document.addEventListener('DOMContentLoaded', () => {
                     const resp = await fetch('/api/models/delete', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ path: modelPath })
+                        body: JSON.stringify({ path: modelPath, model_name: modelName })
                     });
                     const res = await resp.json();
                     if (resp.ok && res.status === 'SUCCESS') {
-                        if (typeof showToast === 'function') {
-                            showToast(`Deleted ${modelName} (Reclaimed ${res.reclaimed_str})`, 'success');
-                        }
-                        fetchInstalledModels(true);
+                        showToast({
+                            type: 'success',
+                            icon: '🗑️',
+                            title: 'Đã xóa mô hình',
+                            message: `Đã xóa <strong>${modelName}</strong> (Giải phóng ${res.reclaimed_str}).`,
+                            duration: 5000
+                        });
+                        activeModelName = '';
+                        const sel = document.getElementById('model-selector');
+                        if (sel && sel.value === modelName) sel.value = '';
+                        await fetchInstalledModels(true);
+                        await fetchCluster();
                     } else {
-                        if (typeof showToast === 'function') {
-                            showToast(`Failed to delete model: ${res.detail || res.message}`, 'error');
-                        }
+                        showToast({
+                            type: 'warn',
+                            icon: '⚠️',
+                            title: 'Không thể xóa mô hình',
+                            message: escapeHtml(String(res.detail || res.message || 'Unknown error')),
+                            duration: 6000
+                        });
                         btn.disabled = false;
                         btn.textContent = '🗑️';
                     }
@@ -2635,6 +3247,19 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (fabIcon) fabIcon.innerText = '▶️';
                 if (fabTooltip) fabTooltip.innerText = 'Start Swarm Inference';
             }
+            const modelsModalOpen = installedModal && installedModal.style.display === 'flex';
+            if (engineState === 'INITIALIZING' || previousEngineStatus !== engineState || modelsModalOpen) {
+                fetchInstalledModels(modelsModalOpen);
+            }
+            if (data.last_error && previousEngineStatus === 'INITIALIZING' && engineState === 'STANDBY') {
+                showToast({
+                    type: 'warn',
+                    icon: '⚠️',
+                    title: 'Không thể nạp mô hình',
+                    message: escapeHtml(String(data.last_error)),
+                    duration: 8000
+                });
+            }
             previousEngineStatus = engineState;
         } catch (err) {
             console.warn('Failed to fetch engine status:', err);
@@ -2646,14 +3271,27 @@ document.addEventListener('DOMContentLoaded', () => {
             try {
                 btnToggleEngine.disabled = true;
                 const targetState = !currentEngineEnabled;
-                const modelName = (document.getElementById('model-selector')?.value || activeModelName || 'Qwen/Qwen2.5-0.5B-Instruct').split('/').pop();
+                const selectedModel = document.getElementById('model-selector')?.value || activeModelName || '';
+
+                if (targetState && !selectedModel) {
+                    showToast({
+                        type: 'warn',
+                        icon: '⚠️',
+                        title: 'Chưa chọn mô hình',
+                        message: 'Vui lòng chọn một mô hình và bấm <strong>Apply Partition</strong> trước khi bấm Run!',
+                        duration: 5000
+                    });
+                    return;
+                }
+
+                const modelName = selectedModel.split('/').pop();
 
                 if (targetState) {
                     showToast({
                         type: 'info',
                         icon: '⏳',
                         title: 'Starting Swarm Inference...',
-                        message: `Đang khởi động Swarm Engine và nạp trọng số mô hình <strong>${modelName}</strong> vào bộ nhớ cụm LAN...`,
+                        message: `Đang khởi động Swarm Engine và nạp trọng số mô hình <strong>${modelName}</strong> vào bộ nhớ cụm...`,
                         duration: 4000
                     });
                 } else {
@@ -2667,15 +3305,23 @@ document.addEventListener('DOMContentLoaded', () => {
                     });
                 }
 
-                await fetch('/api/engine/toggle', {
+                const toggleRes = await fetch('/api/engine/toggle', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ enabled: targetState })
+                    body: JSON.stringify({ enabled: targetState, model_name: selectedModel || null })
                 });
-
-                if (targetState) {
-                    applyPartitionModel(true);
+                if (!toggleRes.ok) {
+                    const errData = await toggleRes.json().catch(() => ({}));
+                    showToast({
+                        type: 'warn',
+                        icon: '⚠️',
+                        title: 'Không thể khởi động Engine',
+                        message: escapeHtml(String(errData.detail || toggleRes.statusText)),
+                        duration: 6000
+                    });
+                    return;
                 }
+
                 await fetchEngineStatus();
             } catch (err) {
                 console.error('Failed to toggle engine power:', err);
@@ -2889,6 +3535,68 @@ document.addEventListener('DOMContentLoaded', () => {
                 });
             });
             applyWorkerCardOrder(getSavedWorkerCardOrder());
+        }
+
+        // 3. Manage Fleet Drag & Drop
+        const manageToolbar = document.getElementById('manage-visibility-toolbar');
+        const manageContainer = document.getElementById('manage-cards-container');
+        if (manageToolbar && manageContainer) {
+            const defaultManageOrder = ['card-env-tokens', 'card-worker-self-settings', 'card-external-providers', 'card-fleet'];
+            const getSavedManageOrder = () => {
+                try {
+                    const s = localStorage.getItem('orchest_manage_card_order');
+                    return s ? JSON.parse(s) : defaultManageOrder;
+                } catch (e) { return defaultManageOrder; }
+            };
+            const applyManageOrder = (order) => {
+                order.forEach(id => {
+                    const el = manageContainer.querySelector(`.manage-card-item[data-card-id="${id}"]`);
+                    if (el) manageContainer.appendChild(el);
+                });
+                order.forEach(id => {
+                    const ch = manageToolbar.querySelector(`.toggle-chip-btn[data-toggle-target="${id}"]`);
+                    if (ch) manageToolbar.appendChild(ch);
+                });
+            };
+            let draggedManageChip = null;
+            manageToolbar.querySelectorAll('.toggle-chip-btn').forEach(chip => {
+                chip.setAttribute('draggable', 'true');
+                chip.addEventListener('dragstart', (e) => {
+                    draggedManageChip = chip;
+                    chip.classList.add('dragging');
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', chip.getAttribute('data-toggle-target'));
+                });
+                chip.addEventListener('dragover', (e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (chip !== draggedManageChip) chip.classList.add('drag-over');
+                });
+                chip.addEventListener('dragleave', () => chip.classList.remove('drag-over'));
+                chip.addEventListener('drop', (e) => {
+                    e.preventDefault();
+                    chip.classList.remove('drag-over');
+                    if (draggedManageChip && draggedManageChip !== chip) {
+                        const allChips = Array.from(manageToolbar.querySelectorAll('.toggle-chip-btn'));
+                        if (allChips.indexOf(draggedManageChip) < allChips.indexOf(chip)) {
+                            manageToolbar.insertBefore(draggedManageChip, chip.nextSibling);
+                        } else {
+                            manageToolbar.insertBefore(draggedManageChip, chip);
+                        }
+                        const newOrder = Array.from(manageToolbar.querySelectorAll('.toggle-chip-btn'))
+                            .map(c => c.getAttribute('data-toggle-target'))
+                            .filter(Boolean);
+                        try { localStorage.setItem('orchest_manage_card_order', JSON.stringify(newOrder)); } catch (err) {}
+                        applyManageOrder(newOrder);
+                    }
+                });
+                chip.addEventListener('dragend', () => {
+                    chip.classList.remove('dragging');
+                    manageToolbar.querySelectorAll('.toggle-chip-btn').forEach(c => c.classList.remove('drag-over'));
+                    draggedManageChip = null;
+                });
+            });
+            applyManageOrder(getSavedManageOrder());
         }
     }
 
