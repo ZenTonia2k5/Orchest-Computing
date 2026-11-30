@@ -14,7 +14,8 @@ Write-Host "====================================================================
 Write-Host "  Orchest Computing - Smart Installer (Windows)" -ForegroundColor Cyan
 Write-Host "========================================================================" -ForegroundColor Cyan
 
-if (-not $env:ORCHEST_HOME -and -not $env:ORCHEST_NONINTERACTIVE) {
+$ExistingInstall = (Test-Path (Join-Path $DefaultHome "app\OC")) -or (Test-Path (Join-Path $DefaultHome ".install_complete"))
+if (-not $env:ORCHEST_HOME -and -not $env:ORCHEST_NONINTERACTIVE -and -not $ExistingInstall) {
     $Picked = $null
     try {
         Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop

@@ -14,7 +14,7 @@ echo "========================================================================"
 echo "  Orchest Computing - Smart Installer (macOS / Linux / Cloud VM)"
 echo "========================================================================"
 
-if [ -z "${ORCHEST_HOME:-}" ] && [ -z "${ORCHEST_NONINTERACTIVE:-}" ] && [ -t 0 ]; then
+if [ -z "${ORCHEST_HOME:-}" ] && [ -z "${ORCHEST_NONINTERACTIVE:-}" ] && [ -t 0 ] && [ ! -d "$DEFAULT_HOME/app/OC" ] && [ ! -f "$DEFAULT_HOME/.install_complete" ]; then
   CHOSEN_DIR=""
   if [ "$(uname -s)" = "Darwin" ] && command -v osascript >/dev/null 2>&1; then
     echo "Opening folder picker dialog (or cancel to enter path in terminal)..."
