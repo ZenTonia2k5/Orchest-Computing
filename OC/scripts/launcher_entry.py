@@ -71,8 +71,12 @@ def main() -> None:
             print("================================================================")
             ps_script = os.path.join(os.environ.get("TEMP", home), "orchest_install.ps1")
             urllib.request.urlretrieve(INSTALL_PS1_URL, ps_script)
+            env = os.environ.copy()
+            if getattr(sys, "frozen", False):
+                env["ORCHEST_LAUNCHER_EXE"] = sys.executable
             subprocess.check_call(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script]
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script],
+                env=env,
             )
             orchest_home = _resolve_orchest_home()
             app_oc = os.path.join(orchest_home, "app", "OC")

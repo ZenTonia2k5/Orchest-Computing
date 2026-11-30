@@ -73,6 +73,7 @@ if (-not (Test-Path $VenvDir)) {
     uv venv $VenvDir --python 3.12
 }
 $PyExe = Join-Path $VenvDir "Scripts\python.exe"
+$env:UV_LINK_MODE = "copy"
 
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
     Write-Host "      NVIDIA GPU detected - installing PyTorch with CUDA support..."
@@ -128,6 +129,17 @@ if (Test-Path $DesktopDir) {
 }
 
 New-Item -ItemType File -Force -Path $MarkerFile | Out-Null
+
+# Copy frozen launcher .exe into $OrchestHome if invoked from the .exe
+$ExeCopy = Join-Path $OrchestHome "Orchest Computing.exe"
+if ($env:ORCHEST_LAUNCHER_EXE -and (Test-Path $env:ORCHEST_LAUNCHER_EXE)) {
+    try {
+        if ((Resolve-Path $env:ORCHEST_LAUNCHER_EXE).Path -ne $ExeCopy) {
+            Copy-Item -Path $env:ORCHEST_LAUNCHER_EXE -Destination $ExeCopy -Force
+            Write-Host "      Launcher copied to: $ExeCopy"
+        }
+    } catch {}
+}
 
 Write-Host ""
 Write-Host "========================================================================" -ForegroundColor Green
