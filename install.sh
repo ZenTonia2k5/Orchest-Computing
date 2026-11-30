@@ -15,7 +15,17 @@ echo "  Orchest Computing - Smart Installer (macOS / Linux / Cloud VM)"
 echo "========================================================================"
 
 if [ -z "${ORCHEST_HOME:-}" ] && [ -z "${ORCHEST_NONINTERACTIVE:-}" ] && [ -t 0 ]; then
-  read -r -p "Install directory [Press Enter for default: $DEFAULT_HOME]: " CHOSEN_DIR
+  CHOSEN_DIR=""
+  if [ "$(uname -s)" = "Darwin" ] && command -v osascript >/dev/null 2>&1; then
+    echo "Opening folder picker dialog (or cancel to enter path in terminal)..."
+    PARENT_DEF="$(dirname "$DEFAULT_HOME")"
+    [ -d "$PARENT_DEF" ] || PARENT_DEF="$HOME"
+    CHOSEN_DIR="$(osascript -e "try" -e "POSIX path of (choose folder with prompt \"Select Orchest Computing install folder\" default location POSIX file \"$PARENT_DEF\")" -e "on error" -e "\"\"" -e "end try" 2>/dev/null || true)"
+    CHOSEN_DIR="${CHOSEN_DIR%/}"
+  fi
+  if [ -z "$CHOSEN_DIR" ]; then
+    read -r -p "Install directory [Press Enter for default: $DEFAULT_HOME]: " CHOSEN_DIR
+  fi
   ORCHEST_HOME="${CHOSEN_DIR:-$DEFAULT_HOME}"
 else
   ORCHEST_HOME="$DEFAULT_HOME"
@@ -64,28 +74,37 @@ fi
 
 uv pip install --python "$VENV_DIR/bin/python" -r "$APP_DIR/OC/requirements.txt"
 
-# 4. Create convenient global launchers
-echo "[4/4] Creating launchers in $BIN_DIR..."
+# 4. Create convenient portable + global launchers
+LOCAL_BIN="$ORCHEST_HOME/bin"
+mkdir -p "$LOCAL_BIN"
+echo "[4/4] Creating portable launchers in $LOCAL_BIN and $BIN_DIR..."
 
-cat > "$BIN_DIR/orchest-host" <<EOF
+cat > "$LOCAL_BIN/orchest-host" <<'EOF'
 #!/usr/bin/env bash
-cd "$APP_DIR/OC"
-exec "$VENV_DIR/bin/python" apps/orchest.py "\$@"
+ORCHEST_HOME="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ORCHEST_HOME/app/OC"
+exec "$ORCHEST_HOME/venv/bin/python" apps/orchest.py "$@"
 EOF
-chmod +x "$BIN_DIR/orchest-host"
+chmod +x "$LOCAL_BIN/orchest-host"
 
-cat > "$BIN_DIR/orchest-worker" <<EOF
+cat > "$LOCAL_BIN/orchest-worker" <<'EOF'
 #!/usr/bin/env bash
-cd "$APP_DIR/OC"
-exec "$VENV_DIR/bin/python" apps/worker_node.py "\$@"
+ORCHEST_HOME="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ORCHEST_HOME/app/OC"
+exec "$ORCHEST_HOME/venv/bin/python" apps/worker_node.py "$@"
 EOF
-chmod +x "$BIN_DIR/orchest-worker"
+chmod +x "$LOCAL_BIN/orchest-worker"
 
-cat > "$BIN_DIR/orchest-uninstall" <<EOF
+cat > "$LOCAL_BIN/orchest-uninstall" <<'EOF'
 #!/usr/bin/env bash
-exec bash "$APP_DIR/uninstall.sh" "\$@"
+ORCHEST_HOME="$(cd "$(dirname "$0")/.." && pwd)"
+exec bash "$ORCHEST_HOME/app/uninstall.sh" "$@"
 EOF
-chmod +x "$BIN_DIR/orchest-uninstall"
+chmod +x "$LOCAL_BIN/orchest-uninstall"
+
+ln -sf "$LOCAL_BIN/orchest-host" "$BIN_DIR/orchest-host"
+ln -sf "$LOCAL_BIN/orchest-worker" "$BIN_DIR/orchest-worker"
+ln -sf "$LOCAL_BIN/orchest-uninstall" "$BIN_DIR/orchest-uninstall"
 
 # 5. Create Desktop Application Icon
 OS_NAME="$(uname -s)"
