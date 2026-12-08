@@ -3169,7 +3169,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const fabTooltip = document.getElementById('fab-engine-tooltip');
 
     let currentEngineEnabled = false;
-    let previousEngineStatus = 'STANDBY';
+    // null = chưa biết trạng thái (lần poll đầu sau khi mở/reload trang) -> không bật toast
+    let previousEngineStatus = null;
+    // Chống phản hồi đến trễ/không theo thứ tự khi poll 2s chồng lên nhau lúc server đang nạp model
+    let engineStatusReqSeq = 0;
+    let engineStatusAppliedSeq = 0;
 
     function formatTimeRemaining(seconds) {
         const mins = Math.floor(seconds / 60);
@@ -3179,11 +3183,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function fetchEngineStatus() {
         try {
+            const reqSeq = ++engineStatusReqSeq;
             const res = await fetch('/api/engine/status');
             if (!res.ok) return;
             const data = await res.json();
+            if (reqSeq < engineStatusAppliedSeq) return; // bỏ phản hồi cũ đến sau phản hồi mới
+            engineStatusAppliedSeq = reqSeq;
             currentEngineEnabled = !!data.enabled;
             const engineState = data.status || (currentEngineEnabled ? 'RUNNING' : 'STANDBY');
+            // Cập nhật trạng thái trước khi làm bất cứ việc gì khác: nếu đoạn dưới có lỗi,
+            // lần poll sau vẫn không coi đây là "vừa chuyển sang RUNNING" nữa.
+            const prevEngineStatus = previousEngineStatus;
+            previousEngineStatus = engineState;
 
             if (engineState === 'INITIALIZING') {
                 if (engineStateDot) engineStateDot.className = 'engine-state-dot standby';
@@ -3204,7 +3215,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (fabIcon) fabIcon.innerText = '⏳';
                 if (fabTooltip) fabTooltip.innerText = 'Loading Model Weights...';
             } else if (currentEngineEnabled || engineState === 'RUNNING') {
-                if ((previousEngineStatus === 'INITIALIZING' || previousEngineStatus === 'STANDBY') && engineState === 'RUNNING') {
+                if ((prevEngineStatus === 'INITIALIZING' || prevEngineStatus === 'STANDBY') && engineState === 'RUNNING') {
                     notifySwarmClusterReady(currentSlicePlan, activeModelName, true);
                 }
 
@@ -3247,11 +3258,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (fabIcon) fabIcon.innerText = '▶️';
                 if (fabTooltip) fabTooltip.innerText = 'Start Swarm Inference';
             }
-            const modelsModalOpen = installedModal && installedModal.style.display === 'flex';
-            if (engineState === 'INITIALIZING' || previousEngineStatus !== engineState || modelsModalOpen) {
+            const modelsModalOpen = !!modalInstalled && modalInstalled.style.display === 'flex';
+            if (engineState === 'INITIALIZING' || prevEngineStatus !== engineState || modelsModalOpen) {
                 fetchInstalledModels(modelsModalOpen);
             }
-            if (data.last_error && previousEngineStatus === 'INITIALIZING' && engineState === 'STANDBY') {
+            if (data.last_error && prevEngineStatus === 'INITIALIZING' && engineState === 'STANDBY') {
                 showToast({
                     type: 'warn',
                     icon: '⚠️',
@@ -3260,7 +3271,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     duration: 8000
                 });
             }
-            previousEngineStatus = engineState;
         } catch (err) {
             console.warn('Failed to fetch engine status:', err);
         }

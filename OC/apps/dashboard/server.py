@@ -1157,6 +1157,7 @@ def toggle_engine(req: EngineToggleRequest):
     SWARM_ENGINE_STATE["enabled"] = req.enabled
     if req.enabled:
         SWARM_ENGINE_STATE["status"] = "INITIALIZING"
+        SWARM_ENGINE_STATE.pop("last_error", None)  # bỏ lỗi cũ của lần nạp trước
         def _warmup_worker():
             try:
                 if target_model.startswith("external/"):
