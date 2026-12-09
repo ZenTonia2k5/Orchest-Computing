@@ -11,6 +11,7 @@ from orchest.models.cache_cleaner import setup_app_models_cache
 setup_app_models_cache()
 
 from orchest.executor.host import HostOrchestrator
+from orchest.network import pki
 
 logging.basicConfig(
     level=logging.INFO,
@@ -33,12 +34,18 @@ def main():
     if args.allowlist:
         allowlist_list = [nid.strip() for nid in args.allowlist.split(",") if nid.strip()]
 
+    pki_status = pki.ensure_local_pki()
+    if not pki_status.get("is_ca"):
+        print(f"Note: this machine is a member of {pki_status.get('host_url')}'s cluster, not its CA; "
+              "workers cannot join it. Run scripts/generate_certs.py --new to make it a host.")
     host = HostOrchestrator(discovery_port=args.discovery_port, transport=args.transport, allowlist=allowlist_list)
     host.start_discovery()
 
     print(f"\n========================================================")
     print(f"  Orchest Host Master Orchestrator Active")
     print(f"  Scanning LAN for worker nodes on UDP port {args.discovery_port}...")
+    print(f"  Cluster CA fingerprint: {pki_status.get('ca_fingerprint_display')}")
+    print(f"  Workers join with: python scripts/join_cluster.py --host-url http://<this-ip>:8000")
     print(f"========================================================\n")
 
     # Give 3 seconds to discover initial nodes on LAN

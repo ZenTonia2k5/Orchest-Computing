@@ -43,6 +43,7 @@ class SwarmAutoregressiveGenerator:
         )
         self._ensure_tokenizer_loaded(target_model)
 
+        self._drop_stale_executor()
         if self.pipeline_executor is None and self.host is not None:
             if not getattr(self.host, "current_slice_plan", None):
                 try:
@@ -58,6 +59,23 @@ class SwarmAutoregressiveGenerator:
                     transport_type=getattr(self.host, "transport_type", "raw_tcp"),
                     host_id=getattr(self.host, "node_id", "host_master"),
                 )
+
+    def _drop_stale_executor(self):
+        """
+        Drops the cached executor when the host has re-planned since it was built
+        (Apply Partition, a node enabled/disabled, a different model). The executor
+        keeps its own reference to the slice plan and the host-side stage weights, so
+        reusing it would run the old model / old layer ranges against workers that
+        already received the new slices.
+        """
+        if self.pipeline_executor is None or self.host is None:
+            return
+        current_plan = getattr(self.host, "current_slice_plan", None)
+        if not current_plan:
+            return
+        if getattr(self.pipeline_executor, "slice_plan", current_plan) is not current_plan:
+            logger.info("Slice plan changed since the pipeline executor was built; rebuilding it.")
+            self.pipeline_executor = None
 
     def unload_model(self):
         self.tokenizer = None
@@ -148,6 +166,7 @@ class SwarmAutoregressiveGenerator:
                 f"Tokenizer for model '{target_model}' is not available. Real distributed execution aborted."
             )
 
+        self._drop_stale_executor()
         if self.pipeline_executor is None:
             if self.host is not None and getattr(self.host, "current_slice_plan", None):
                 self.pipeline_executor = SwarmPipelineExecutor(

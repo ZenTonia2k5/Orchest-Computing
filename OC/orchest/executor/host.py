@@ -1,3 +1,4 @@
+import platform
 import os
 import json
 import logging
@@ -524,9 +525,18 @@ class HostOrchestrator:
         setattr(executor, "host_ip", local_ip)
 
         total_layers = sum(s.layers_count for s in self.current_slice_plan)
-        return executor.dispatch_slice_plan(
+        ok = executor.dispatch_slice_plan(
             model_name=self.active_model_name, total_layers=total_layers
         )
+        if ok:
+            # Lets callers tell a plan the workers already received from one that was only
+            # re-planned (e.g. a node was toggled while the engine was in Standby).
+            self.deployed_slice_plan = self.current_slice_plan
+        return ok
+
+    def is_current_plan_deployed(self) -> bool:
+        plan = self.current_slice_plan
+        return bool(plan) and getattr(self, "deployed_slice_plan", None) is plan
 
     def stop(self):
         self.discovery_service.stop()

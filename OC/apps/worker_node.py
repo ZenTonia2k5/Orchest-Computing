@@ -11,6 +11,7 @@ from orchest.models.cache_cleaner import setup_app_models_cache
 setup_app_models_cache()
 
 from orchest.executor.worker import WorkerNode
+from orchest.network import pki
 
 logging.basicConfig(
     level=logging.INFO,
@@ -29,7 +30,28 @@ def main():
     parser.add_argument("--advertise-ip", type=str, default=None, help="Public/VPN IP to advertise to Host (for GCP/Cloud VMs)")
     parser.add_argument("--reverse-tunnel", action="store_true", help="Use outbound HTTP/HTTPS reverse tunnel (required for Google Colab / NAT / Firewalls)")
     parser.add_argument("--insecure-ssl", action="store_true", help="Disable TLS certificate verification when connecting to self-signed Host HTTPS")
+    parser.add_argument("--ca-fingerprint", type=str, default=None, help="Expected host CA fingerprint; joining is refused on mismatch")
+    parser.add_argument("--rejoin", action="store_true", help="Request a new certificate from the host even if already a member")
     args = parser.parse_args()
+
+    # Credentials: own cluster on first run; with --host-url (direct mode) join the host's
+    # cluster so the host's mTLS connections to this worker are accepted. The reverse tunnel
+    # (Colab) carries tensors over the host's HTTPS/token channel and needs no certificate.
+    pki.ensure_local_pki(node_name=args.node_id)
+    if args.host_url and not args.reverse_tunnel:
+        if args.rejoin or pki.needs_enrollment(args.host_url):
+            try:
+                st = pki.enroll_with_host(
+                    args.host_url,
+                    token=args.token,
+                    node_name=args.node_id,
+                    ssl_verify=not args.insecure_ssl,
+                    expected_fingerprint=args.ca_fingerprint,
+                )
+                print(f"Joined the cluster of {args.host_url}; host CA fingerprint: {st['ca_fingerprint_display']}")
+            except pki.PKIError as e:
+                print(f"[ERROR] Could not join the host's cluster: {e}")
+                sys.exit(1)
 
     worker = WorkerNode(
         node_id=args.node_id,

@@ -39,11 +39,23 @@ def is_loopback(host: Optional[str]) -> bool:
         return False
 
 
-def check_request(client_host: Optional[str], path: str, presented_token: Optional[str]) -> Optional[str]:
+# Headers a reverse proxy (cloudflared, nginx, ...) adds. The Public Tunnel connects to the
+# dashboard from 127.0.0.1, so a request carrying any of them came from the Internet even
+# though its socket peer is loopback.
+PROXY_HEADERS = ("cf-connecting-ip", "cf-ray", "x-forwarded-for", "forwarded", "x-real-ip")
+
+
+def came_through_proxy(headers) -> bool:
+    return any(headers.get(h) for h in PROXY_HEADERS)
+
+
+def check_request(
+    client_host: Optional[str], path: str, presented_token: Optional[str], via_proxy: bool = False
+) -> Optional[str]:
     """Returns None when the request may proceed, else the reason it is refused."""
     if not path.startswith("/api/"):
         return None
-    if is_loopback(client_host):
+    if is_loopback(client_host) and not via_proxy:
         return None
     token = configured_token()
     if token is None:

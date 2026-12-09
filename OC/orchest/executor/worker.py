@@ -280,6 +280,28 @@ class WorkerNode:
         except Exception as e:
             logger.error(f"Failed to switch worker transport: {e}")
 
+    def reload_credentials(self):
+        """
+        Re-binds the transport server and drops pooled client connections so a certificate
+        installed while running (joining a host's cluster) is used from now on.
+        """
+        try:
+            TensorTransportClient.close_all_connections()
+        except Exception:
+            pass
+        try:
+            self.transport_server.stop()
+            self.transport_server = TensorTransportServer(
+                host="0.0.0.0", port=self.tcp_port, secret_key=self.secret_key, transport_type=self.transport_type
+            )
+            self.transport_server.on_tensor_received_cb = self._on_message_received
+            if self._is_running:
+                self.transport_server.start()
+            logger.info("Worker transport reloaded with the new credentials.")
+        except Exception as e:
+            logger.error(f"Failed to reload worker transport after a credential change: {e}")
+            raise
+
     def stop(self):
         self._is_running = False
         if self._tunnel_client is not None:

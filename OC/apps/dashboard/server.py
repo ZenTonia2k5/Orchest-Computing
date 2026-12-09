@@ -6,6 +6,7 @@ os.environ.pop("MallocStackLogging", None)
 os.environ.pop("MallocStackLoggingNoCompact", None)
 
 import json
+import logging
 import time
 import socket
 import asyncio
@@ -23,8 +24,11 @@ from pydantic import BaseModel
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 from orchest.executor.host import HostOrchestrator
-from orchest.network.dashboard_auth import TOKEN_ENV, TOKEN_HEADER, auth_headers, check_request, configured_token
+from orchest.network.dashboard_auth import (
+    TOKEN_ENV, TOKEN_HEADER, auth_headers, came_through_proxy, check_request, configured_token,
+)
 from orchest.network.env_store import get_token_status, load_env_file, save_env_tokens
+from orchest.network import pki
 from orchest.network.remote_tunnel import GLOBAL_TUNNEL_REGISTRY
 from orchest.network.public_tunnel import GLOBAL_PUBLIC_TUNNEL
 from orchest.updater import apply_update, check_for_updates, get_current_version, schedule_process_restart
@@ -46,6 +50,8 @@ from orchest.models.cache_cleaner import (
 )
 setup_app_models_cache()
 
+logger = logging.getLogger("OrchestDashboard")
+
 app = FastAPI(title="Orchest Computing Universal Swarm MLOps Platform")
 
 
@@ -53,7 +59,10 @@ app = FastAPI(title="Orchest Computing Universal Swarm MLOps Platform")
 async def _require_token_for_remote_api(request: Request, call_next):
     """Loopback requests pass; other machines need the shared token for /api/* (see dashboard_auth)."""
     client_host = request.client.host if request.client else None
-    reason = check_request(client_host, request.url.path, request.headers.get(TOKEN_HEADER))
+    reason = check_request(
+        client_host, request.url.path, request.headers.get(TOKEN_HEADER),
+        via_proxy=came_through_proxy(request.headers),
+    )
     if reason is not None:
         return JSONResponse(status_code=403, content={"detail": reason})
     return await call_next(request)
@@ -201,6 +210,14 @@ from orchest.profiler.hardware_benchmark import run_client_hardware_rating, LATE
 
 @app.on_event("startup")
 def startup_event():
+    # Per-machine credentials: create this machine's cluster CA on first run, rotate away from
+    # the CA once published in the repository, renew the node certificate before it expires.
+    try:
+        st = pki.ensure_local_pki(node_name=local_worker.profiler.node_id)
+        print(f"🔐 Cluster CA fingerprint: {st.get('ca_fingerprint_display')} (role: {st.get('role')})")
+    except Exception as e:
+        print(f"Credential setup notice: {e}")
+
     # Start Host Discovery Listener
     host_orchestrator.start_discovery()
     
@@ -319,30 +336,78 @@ def get_cluster_status():
     }
 
 
+def _replan_with_last_settings() -> Optional[str]:
+    """
+    Re-partitions the active model after the set of enabled nodes changed, reusing the
+    settings of the last plan (architecture, dtype, planning config, partition mode) instead
+    of silently falling back to defaults. Deploys the new plan right away when the engine is
+    loading or running, so workers and the host executor never disagree on layer ranges.
+    Returns an error message when the model no longer fits, None on success.
+    """
+    model_name = host_orchestrator.active_model_name
+    if not model_name or model_name.startswith("external/"):
+        return None
+    info = host_orchestrator.current_plan_info or {}
+    arch = dict(info.get("architecture") or {})
+    if not arch:
+        cfg_m = MODEL_CONFIGS.get(model_name, {})
+        arch = {k: cfg_m.get(k) for k in ("num_layers", "hidden_size", "intermediate_size", "num_heads", "num_kv_heads")}
+    pc = info.get("planning_config") or {}
+    mode = info.get("partition_mode") or "auto"
+    if mode == "ratio":
+        mode = "auto"  # the old ratios were tied to the old node count
+    try:
+        host_orchestrator.plan_model_slicing(
+            model_name=model_name,
+            num_layers=arch.get("num_layers"),
+            hidden_size=arch.get("hidden_size"),
+            intermediate_size=arch.get("intermediate_size"),
+            num_heads=arch.get("num_heads"),
+            num_kv_heads=arch.get("num_kv_heads"),
+            dtype_bytes=arch.get("dtype_bytes"),
+            partition_mode=mode,
+            alpha=pc.get("alpha"),
+            prompt_len=pc.get("prompt_len"),
+            max_seq_len=pc.get("max_seq_len"),
+            max_new_tokens=pc.get("max_new_tokens"),
+            concurrency=pc.get("concurrency"),
+            objective=pc.get("objective"),
+            num_microbatches=pc.get("num_microbatches"),
+        )
+    except (ValueError, RuntimeError) as e:
+        return str(e)
+    if SWARM_ENGINE_STATE.get("enabled") or SWARM_ENGINE_STATE.get("status") in ("RUNNING", "INITIALIZING"):
+        host_orchestrator.deploy_slice_plan()
+    return None
+
+
 @app.post("/api/node/update")
 def update_node(req: NodeUpdateRequest):
     cfg = host_orchestrator.update_node_config(
         node_id=req.node_id, alias=req.alias, enabled=req.enabled
     )
     # Re-partition model slice if enabled/disabled state changed
+    replan_error = None
     if req.enabled is not None and host_orchestrator.active_model_name:
-        cfg_m = MODEL_CONFIGS.get(host_orchestrator.active_model_name, {"num_layers": 24, "hidden_size": 896, "intermediate_size": 4864})
-        host_orchestrator.plan_model_slicing(
-            model_name=host_orchestrator.active_model_name,
-            num_layers=cfg_m["num_layers"],
-            hidden_size=cfg_m["hidden_size"],
-            intermediate_size=cfg_m["intermediate_size"],
-        )
-    return {"status": "SUCCESS", "node_id": req.node_id, "config": cfg}
+        replan_error = _replan_with_last_settings()
+    resp = {"status": "SUCCESS", "node_id": req.node_id, "config": cfg}
+    if replan_error:
+        resp["replan_error"] = replan_error
+    return resp
 
 
 @app.post("/api/node/delete")
 def delete_node(req: NodeDeleteRequest):
+    was_in_plan = any(
+        getattr(a.node, "node_id", None) == req.node_id for a in (host_orchestrator.current_slice_plan or [])
+    )
     ok = host_orchestrator.delete_node(req.node_id)
-    if host_orchestrator.active_model_name:
-        cfg_m = MODEL_CONFIGS.get(host_orchestrator.active_model_name, {"num_layers": 24, "hidden_size": 896, "intermediate_size": 4864})
-    ok = host_orchestrator.delete_node(node_id=req.node_id)
-    return {"status": "SUCCESS" if ok else "NOT_FOUND", "node_id": req.node_id}
+    resp = {"status": "SUCCESS" if ok else "NOT_FOUND", "node_id": req.node_id}
+    if ok and was_in_plan:
+        replan_error = _replan_with_last_settings()
+        if replan_error:
+            resp["replan_error"] = replan_error
+    return resp
 
 
 @app.post("/api/node/ping")
@@ -547,6 +612,68 @@ def add_manual_remote_node(req: ManualRemoteNodeRequest):
     return {"status": "SUCCESS", "reachable": True, "rtt_ms": rtt_ms, "registration": res}
 
 
+class EnrollRequest(BaseModel):
+    csr_pem: str
+    node_name: Optional[str] = None
+
+
+class JoinClusterRequest(BaseModel):
+    host_url: Optional[str] = None  # default: the host this worker currently follows
+    ca_fingerprint: Optional[str] = None
+    ssl_verify: bool = True
+
+
+def _safe_pki_status() -> Dict[str, Any]:
+    try:
+        return pki.pki_status()
+    except Exception as e:
+        return {"warnings": [str(e)]}
+
+
+@app.get("/api/cluster/pki")
+def get_pki_status():
+    """Role, CA fingerprint and expiry dates of this machine's credentials (no secrets)."""
+    return _safe_pki_status()
+
+
+@app.post("/api/cluster/enroll")
+def enroll_node(req: EnrollRequest):
+    """
+    Host side of joining: signs a worker's certificate request with this cluster's CA.
+    Remote callers are authenticated by the dashboard token in the auth middleware.
+    """
+    try:
+        return pki.sign_enrollment(req.csr_pem, req.node_name)
+    except pki.PKIError as e:
+        raise HTTPException(status_code=409 if "not the CA" in str(e) else 400, detail=str(e))
+
+
+@app.post("/api/cluster/join")
+def join_cluster(req: JoinClusterRequest):
+    """Worker side: enroll with a host's CA, then reload the transport with the new certificate."""
+    host_url = (req.host_url or "").strip()
+    if not host_url:
+        target = get_remote_host_target()
+        if not target:
+            raise HTTPException(status_code=400, detail="No host to join: pass host_url or connect to a host first.")
+        host_url = f"http://{target['host_ip']}:{target['port']}"
+    try:
+        status = pki.enroll_with_host(
+            host_url,
+            node_name=local_worker.profiler.node_id,
+            ssl_verify=req.ssl_verify,
+            expected_fingerprint=req.ca_fingerprint,
+        )
+    except pki.PKIError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    try:
+        local_worker.reload_credentials()
+    except Exception as e:
+        status = dict(status)
+        status.setdefault("warnings", []).append(f"Joined, but restart Orchest to reload the transport ({e}).")
+    return {"status": "SUCCESS", "host_url": host_url, "pki": status}
+
+
 @app.get("/api/cluster/remote_info")
 def get_remote_connection_info(request: Request):
     token = configured_token()
@@ -562,6 +689,11 @@ def get_remote_connection_info(request: Request):
         "token_configured": token is not None,
         "token_valid": token is not None and len(token) >= 16,
         "active_tunnels": GLOBAL_TUNNEL_REGISTRY.connected_node_ids(),
+        "ca_fingerprint": _safe_pki_status().get("ca_fingerprint_display"),
+        "join_command": (
+            f"python scripts/join_cluster.py --host-url http://{local_worker.profiler.get_ip_address()}:8000 "
+            f"--ca-fingerprint \"{_safe_pki_status().get('ca_fingerprint_display', '')}\""
+        ),
         "colab_command": (
             f"python apps/worker_node.py --host-url {effective_url} "
             f"--token {token or '<SET_ORCHEST_DASHBOARD_TOKEN>'} --reverse-tunnel"
@@ -716,6 +848,7 @@ def get_worker_status():
     data["connection_history"] = local_worker.connection_history
     data["slice_info"] = local_worker.slice_info
     data["connected_host"] = local_worker.get_connected_host()
+    data["pki"] = _safe_pki_status()
     data["engine_status"] = SWARM_ENGINE_STATE["status"]
     data["engine_enabled"] = SWARM_ENGINE_STATE["enabled"]
     data["next_benchmark_countdown_sec"] = SWARM_ENGINE_STATE.get("next_benchmark_countdown_sec", 300)
@@ -908,8 +1041,10 @@ def run_generation(req: GenerateRequest):
                         yield line.decode("utf-8") + "\n\n"
             return StreamingResponse(_proxy_gen_stream(), media_type="text/event-stream")
         except Exception as e:
+            err_text = str(e)  # `e` is unbound once the except block ends; the stream runs later
+
             def _err_stream():
-                err = json.dumps({"token": f" (Error connecting to Host Master at {remote_host['host_ip']}: {e})"})
+                err = json.dumps({"token": f" (Error connecting to Host Master at {remote_host['host_ip']}: {err_text})"})
                 yield f"data: {err}\n\n"
                 yield "data: [DONE]\n\n"
             return StreamingResponse(_err_stream(), media_type="text/event-stream")
@@ -993,8 +1128,10 @@ def send_chat_message(req: ChatSendRequest):
                         yield line.decode("utf-8") + "\n\n"
             return StreamingResponse(_proxy_stream(), media_type="text/event-stream")
         except Exception as e:
+            err_text = str(e)  # `e` is unbound once the except block ends; the stream runs later
+
             def _err_stream():
-                err_payload = json.dumps({"token": f" (Failed to reach Host Master at {remote_host['host_ip']}: {e})", "error": True})
+                err_payload = json.dumps({"token": f" (Failed to reach Host Master at {remote_host['host_ip']}: {err_text})", "error": True})
                 yield f"data: {err_payload}\n\n"
                 yield "data: [DONE]\n\n"
             return StreamingResponse(_err_stream(), media_type="text/event-stream")
@@ -1146,6 +1283,10 @@ def get_engine_status():
     return SWARM_ENGINE_STATE
 
 
+_ENGINE_LOCK = threading.Lock()
+_ENGINE_GENERATION = {"id": 0}  # bumped on every toggle; a warmup only publishes its own result
+
+
 @app.post("/api/engine/toggle")
 def toggle_engine(req: EngineToggleRequest):
     target_model = (req.model_name or "").strip() or host_orchestrator.active_model_name
@@ -1154,47 +1295,80 @@ def toggle_engine(req: EngineToggleRequest):
             status_code=400,
             detail="No model selected yet. Please select a model and click Apply Partition before starting Swarm Inference.",
         )
-    SWARM_ENGINE_STATE["enabled"] = req.enabled
+    with _ENGINE_LOCK:
+        if (
+            req.enabled
+            and SWARM_ENGINE_STATE.get("status") == "INITIALIZING"
+            and SWARM_ENGINE_STATE.get("loading_model") == target_model
+        ):
+            return SWARM_ENGINE_STATE  # double click: that model is already being loaded
+        _ENGINE_GENERATION["id"] += 1
+        generation = _ENGINE_GENERATION["id"]
+        SWARM_ENGINE_STATE["enabled"] = req.enabled
+        if req.enabled:
+            SWARM_ENGINE_STATE["status"] = "INITIALIZING"
+            SWARM_ENGINE_STATE["loading_model"] = target_model
+            SWARM_ENGINE_STATE.pop("last_error", None)  # bỏ lỗi cũ của lần nạp trước
+        else:
+            SWARM_ENGINE_STATE["status"] = "STANDBY"
+            SWARM_ENGINE_STATE.pop("loading_model", None)
+
+    def _is_current() -> bool:
+        return _ENGINE_GENERATION["id"] == generation
+
     if req.enabled:
-        SWARM_ENGINE_STATE["status"] = "INITIALIZING"
-        SWARM_ENGINE_STATE.pop("last_error", None)  # bỏ lỗi cũ của lần nạp trước
         def _warmup_worker():
             try:
                 if target_model.startswith("external/"):
                     host_orchestrator.active_model_name = target_model
                     host_orchestrator.current_slice_plan = []
-                    SWARM_ENGINE_STATE["status"] = "RUNNING"
-                    return
-                if (
-                    not host_orchestrator.current_slice_plan
-                    or host_orchestrator.active_model_name != target_model
-                ):
-                    cfg_m = MODEL_CONFIGS.get(target_model, {})
-                    host_orchestrator.plan_model_slicing(
-                        model_name=target_model,
-                        num_layers=cfg_m.get("num_layers"),
-                        hidden_size=cfg_m.get("hidden_size"),
-                        intermediate_size=cfg_m.get("intermediate_size"),
-                        num_heads=cfg_m.get("num_heads"),
-                        num_kv_heads=cfg_m.get("num_kv_heads"),
-                    )
-                    host_orchestrator.deploy_slice_plan()
-                swarm_generator.warmup_model(target_model)
-                if swarm_generator.pipeline_executor is not None:
-                    swarm_generator.pipeline_executor.wait_until_ready(timeout_s=900.0, poll_s=1.5)
-                if SWARM_ENGINE_STATE["enabled"]:
-                    SWARM_ENGINE_STATE["status"] = "RUNNING"
                 else:
-                    SWARM_ENGINE_STATE["status"] = "STANDBY"
+                    if (
+                        not host_orchestrator.current_slice_plan
+                        or host_orchestrator.active_model_name != target_model
+                    ):
+                        cfg_m = MODEL_CONFIGS.get(target_model, {})
+                        host_orchestrator.plan_model_slicing(
+                            model_name=target_model,
+                            num_layers=cfg_m.get("num_layers"),
+                            hidden_size=cfg_m.get("hidden_size"),
+                            intermediate_size=cfg_m.get("intermediate_size"),
+                            num_heads=cfg_m.get("num_heads"),
+                            num_kv_heads=cfg_m.get("num_kv_heads"),
+                        )
+                    if not host_orchestrator.is_current_plan_deployed():
+                        # Re-planned in Standby (node toggled/deleted) or never deployed:
+                        # without this, wait_until_ready would poll the workers for 15 minutes.
+                        host_orchestrator.deploy_slice_plan()
+                    if not _is_current():
+                        return
+                    swarm_generator.warmup_model(target_model)
+                    if swarm_generator.pipeline_executor is not None:
+                        swarm_generator.pipeline_executor.wait_until_ready(timeout_s=900.0, poll_s=1.5)
+                with _ENGINE_LOCK:
+                    if not _is_current():
+                        return  # stopped (or restarted) while loading: that call owns the state
+                    SWARM_ENGINE_STATE["status"] = "RUNNING" if SWARM_ENGINE_STATE["enabled"] else "STANDBY"
+                    SWARM_ENGINE_STATE.pop("loading_model", None)
             except Exception as e:
                 print(f"Warmup error: {e}")
-                SWARM_ENGINE_STATE["enabled"] = False
-                SWARM_ENGINE_STATE["status"] = "STANDBY"
-                SWARM_ENGINE_STATE["last_error"] = str(e)
+                with _ENGINE_LOCK:
+                    if not _is_current():
+                        return
+                    SWARM_ENGINE_STATE["enabled"] = False
+                    SWARM_ENGINE_STATE["status"] = "STANDBY"
+                    SWARM_ENGINE_STATE.pop("loading_model", None)
+                    SWARM_ENGINE_STATE["last_error"] = str(e)
+            finally:
+                # A Stop pressed mid-load already ran unload_model(); free what this warmup
+                # loaded after that, unless a newer Start now owns the generator.
+                with _ENGINE_LOCK:
+                    stale = not _is_current() and not SWARM_ENGINE_STATE.get("enabled")
+                if stale:
+                    swarm_generator.unload_model()
 
         threading.Thread(target=_warmup_worker, daemon=True).start()
     else:
-        SWARM_ENGINE_STATE["status"] = "STANDBY"
         swarm_generator.request_stop()
         swarm_generator.unload_model()
         SWARM_ENGINE_STATE["last_benchmark_time"] = time.time()

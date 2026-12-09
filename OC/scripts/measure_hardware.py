@@ -5,7 +5,7 @@ Hardware measurements for Orchest (run on the real cluster).
 Prerequisites
   - Every remote machine runs a worker with auto-accept, e.g.
         python OC/apps/worker_node.py --port 5555
-    using the same certificates (OC/certs) as this host.
+    joined to this host's cluster (python OC/scripts/join_cluster.py --host-url http://<host>:8000).
   - A plans file describing the candidate partitions (see OC/scripts/data/hardware_plans.example.json).
 
 Commands
@@ -172,6 +172,9 @@ def main():
     ap.add_argument("--ready-timeout", type=float, default=900.0)
     ap.add_argument("--no-deploy", action="store_true", help="workers already hold the right slices")
     args = ap.parse_args()
+
+    from orchest.network import pki
+    pki.ensure_local_pki()  # this host's cluster CA; workers must have joined it
 
     cfg = hb.load_plans_file(args.plans)
     cfg["model"] = args.model or cfg["model"]

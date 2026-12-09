@@ -1308,6 +1308,52 @@ document.addEventListener('DOMContentLoaded', () => {
     let isGenerating = false;
     let lastRenderedChatJson = '';
 
+    // Worker joins the connected Host's cluster: the Host signs this machine's certificate
+    document.getElementById('btn-worker-join-cluster')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        try {
+            const res = await fetch('/api/cluster/join', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+            const fp = (data.pki && data.pki.ca_fingerprint_display) || '';
+            showToast({
+                type: 'success',
+                icon: '🔐',
+                title: 'Đã vào cụm của Host',
+                message: `Fingerprint CA của Host: <strong>${escapeHtml(fp)}</strong><br>Hãy so với fingerprint hiển thị trên máy Host (Remote Connect).`,
+                duration: 12000
+            });
+            btn.style.display = 'none';
+        } catch (err) {
+            showToast({
+                type: 'warn',
+                icon: '⚠️',
+                title: 'Không vào được cụm',
+                message: escapeHtml(String(err.message || err)),
+                duration: 9000
+            });
+        } finally {
+            btn.disabled = false;
+        }
+    });
+
+    // Node enable/disable/delete re-plans the active model; tell the user when it no longer fits
+    function warnIfReplanFailed(data) {
+        if (!data || !data.replan_error) return;
+        showToast({
+            type: 'warn',
+            icon: '⚠️',
+            title: 'Không phân mảnh lại được mô hình',
+            message: `Cụm node mới không chạy được mô hình hiện tại: ${escapeHtml(String(data.replan_error))}`,
+            duration: 8000
+        });
+    }
+
     function escapeHtml(text) {
         if (!text) return '';
         return String(text)
@@ -1784,6 +1830,15 @@ document.addEventListener('DOMContentLoaded', () => {
             window.__lastWorkerMetrics = data;
 
             const hostBadge = document.getElementById('worker-connected-host-badge');
+            const joinBtn = document.getElementById('btn-worker-join-cluster');
+            if (joinBtn && data.connected_host) {
+                const ch = data.connected_host;
+                const pkiInfo = data.pki || {};
+                const hostUrl = `http://${ch.host_ip}:${ch.dashboard_port}`;
+                const alreadyMember = pkiInfo.role === 'member' && pkiInfo.ready
+                    && (pkiInfo.host_url || '').replace(/\/+$/, '') === hostUrl;
+                joinBtn.style.display = (ch.is_remote && !alreadyMember) ? 'inline-block' : 'none';
+            }
             if (hostBadge && data.connected_host) {
                 const ch = data.connected_host;
                 if (ch.is_remote) {
@@ -2116,6 +2171,10 @@ document.addEventListener('DOMContentLoaded', () => {
             const r = await fetch('/api/cluster/remote_info');
             const info = await r.json();
             document.getElementById('remote-colab-cmd').innerText = info.colab_command || '';
+            const joinCmd = document.getElementById('remote-join-cmd');
+            if (joinCmd) joinCmd.innerText = info.join_command || '';
+            const caFp = document.getElementById('remote-ca-fingerprint');
+            if (caFp) caFp.innerText = info.ca_fingerprint || 'unavailable';
             document.getElementById('remote-token-status').innerText = info.token_valid ? '✅ Configured (Valid)' : '⚠️ Auto-generated on Tunnel Start';
             document.getElementById('remote-tunnel-count').innerText = (info.active_tunnels || []).length;
 
@@ -2168,6 +2227,17 @@ document.addEventListener('DOMContentLoaded', () => {
             await refreshRemoteModalInfo();
         });
     }
+    document.getElementById('btn-copy-join-cmd')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        try {
+            await navigator.clipboard.writeText(document.getElementById('remote-join-cmd')?.innerText || '');
+            btn.innerText = '✅ Copied!';
+        } catch (_) {
+            btn.innerText = '⚠️ Copy failed';
+        }
+        setTimeout(() => { btn.innerText = '📋 Copy Command'; }, 1500);
+    });
+
     if (btnCopyColab) {
         btnCopyColab.addEventListener('click', async () => {
             const txt = document.getElementById('remote-colab-cmd').innerText;
@@ -2345,11 +2415,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 const nodeId = e.target.getAttribute('data-node-id');
                 const isEnabled = e.target.checked;
 
-                await fetch('/api/node/update', {
+                const upRes = await fetch('/api/node/update', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ node_id: nodeId, enabled: isEnabled })
                 });
+                warnIfReplanFailed(await upRes.json().catch(() => ({})));
                 fetchCluster();
             });
         });
@@ -2385,11 +2456,12 @@ document.addEventListener('DOMContentLoaded', () => {
             btn.addEventListener('click', async (e) => {
                 const nodeId = e.currentTarget.getAttribute('data-node-id');
                 if (confirm(`Remove PC [${nodeId}] from active fleet list?`)) {
-                    await fetch('/api/node/delete', {
+                    const delRes = await fetch('/api/node/delete', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ node_id: nodeId })
                     });
+                    warnIfReplanFailed(await delRes.json().catch(() => ({})));
                     fetchCluster();
                 }
             });

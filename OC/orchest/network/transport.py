@@ -13,7 +13,8 @@ from .protocol import TensorPacket, MessageType
 
 # Resolve certificates directory path dynamically
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-CERTS_DIR = os.path.join(BASE_DIR, "certs")
+# Per-machine credentials (see orchest/network/pki.py); never committed to git.
+CERTS_DIR = os.environ.get("ORCHEST_CERTS_DIR") or os.path.join(BASE_DIR, "certs")
 
 def read_zmq_key(filename: str) -> bytes:
     path = os.path.join(CERTS_DIR, filename)
@@ -57,11 +58,16 @@ def _handle_missing_security(component: str, detail: str) -> None:
 
 
 def _cert_paths(role: str) -> Tuple[str, str, str]:
-    return (
-        os.path.join(CERTS_DIR, "ca.crt"),
-        os.path.join(CERTS_DIR, f"{role}.crt"),
-        os.path.join(CERTS_DIR, f"{role}.key"),
-    )
+    """
+    (CA, certificate, key) for a TLS role. Each machine has one certificate, node.crt, valid
+    as both TLS server ("host" role: receiving tensors) and client ("worker" role: sending
+    them). The per-role files of the old shared bundle are only a fallback.
+    """
+    ca = os.path.join(CERTS_DIR, "ca.crt")
+    node_crt, node_key = os.path.join(CERTS_DIR, "node.crt"), os.path.join(CERTS_DIR, "node.key")
+    if os.path.exists(node_crt) and os.path.exists(node_key):
+        return ca, node_crt, node_key
+    return ca, os.path.join(CERTS_DIR, f"{role}.crt"), os.path.join(CERTS_DIR, f"{role}.key")
 
 
 def _missing_cert_files(role: str) -> list:
@@ -126,6 +132,8 @@ class RawTCPTransportServer:
 
     IDLE_TIMEOUT_S = 300.0  # an idle connection is closed after this long
     IO_TIMEOUT_S = 60.0     # max wait for the rest of a message once its header arrived
+    MAX_HEADER_BYTES = 4 * 1024 * 1024  # JSON metadata never comes close to this
+    MAX_TENSOR_BYTES = int(os.environ.get("ORCHEST_MAX_TENSOR_MB", "2048")) * 1024 * 1024
 
     def __init__(self, host: str = "0.0.0.0", port: int = 5555, secret_key: Optional[bytes] = None):
         self.host = host
@@ -234,6 +242,14 @@ class RawTCPTransportServer:
                 )
                 if magic != TensorPacket.MAGIC:
                     logger.warning(f"Dropping connection from {addr[0]}: bad magic")
+                    return
+
+                if header_len > self.MAX_HEADER_BYTES or tensor_len > self.MAX_TENSOR_BYTES:
+                    # Lengths come from the peer: refuse before buffering up to ~8 GiB.
+                    logger.warning(
+                        f"Dropping connection from {addr[0]}: packet too large "
+                        f"(header={header_len} B, tensor={tensor_len} B)"
+                    )
                     return
 
                 conn.settimeout(self.IO_TIMEOUT_S)

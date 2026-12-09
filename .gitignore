@@ -101,3 +101,7 @@ OC/held_out_evaluation_results.json
 # Per-machine host node configuration (runtime)
 cluster_nodes_config.json
 OC/cluster_nodes_config.json
+
+# Per-machine credentials (cluster CA, node keys); created on first start, never committed
+OC/certs/
+certs/

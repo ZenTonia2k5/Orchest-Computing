@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from orchest.executor.worker import WorkerNode
 from orchest.executor.host import HostOrchestrator
+from orchest.network import pki
 
 logging.basicConfig(
     level=logging.INFO,
@@ -22,6 +23,7 @@ def main():
     print("========================================================================\n")
 
     discovery_port = 59005
+    pki.ensure_local_pki()  # all simulated nodes share this machine's credentials
 
     # 1. Start 2 Virtual Worker Nodes on different ports
     print("[1/4] Spawning Virtual Worker Node 1 (Port 5555)...")

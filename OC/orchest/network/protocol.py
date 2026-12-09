@@ -56,6 +56,7 @@ class TensorPacket:
     MAGIC = b"ORCH"
     HEADER_STRUCT = "!4sHIII"
     HEADER_SIZE = struct.calcsize(HEADER_STRUCT)  # 18 bytes
+    NONCE_SIZE = 12  # AES-GCM nonce prepended to encrypted tensor bytes
 
     @classmethod
     def pack(
@@ -72,9 +73,12 @@ class TensorPacket:
 
         # Edge Security: Optional AES-GCM-256 Encryption of intermediate tensor data
         if secret_key and HAS_CRYPTO and tensor_bytes:
+            # GCM must never reuse a (key, nonce) pair: a fixed nonce leaks the XOR of
+            # plaintexts and lets anyone forge packets. Fresh random 96-bit nonce per
+            # packet, sent in front of the ciphertext.
             aesgcm = AESGCM(secret_key)
-            nonce = b"\x00" * 12  # Standard 96-bit nonce for LAN streaming prototype
-            tensor_bytes = aesgcm.encrypt(nonce, tensor_bytes, None)
+            nonce = os.urandom(cls.NONCE_SIZE)
+            tensor_bytes = nonce + aesgcm.encrypt(nonce, tensor_bytes, None)
 
         msg_type_code = list(MessageType).index(msg_type)
         header_len = len(header_bytes)
@@ -123,9 +127,11 @@ class TensorPacket:
         tensor = None
         if tensor_bytes:
             if secret_key and HAS_CRYPTO:
+                if len(tensor_bytes) <= cls.NONCE_SIZE:
+                    raise ValueError("Encrypted tensor payload too short")
                 aesgcm = AESGCM(secret_key)
-                nonce = b"\x00" * 12
-                tensor_bytes = aesgcm.decrypt(nonce, tensor_bytes, None)
+                nonce, ciphertext = tensor_bytes[: cls.NONCE_SIZE], tensor_bytes[cls.NONCE_SIZE :]
+                tensor_bytes = aesgcm.decrypt(nonce, ciphertext, None)
 
             tensor = deserialize_tensor(tensor_bytes, device=device)
             if torch.isnan(tensor).any() or torch.isinf(tensor).any():

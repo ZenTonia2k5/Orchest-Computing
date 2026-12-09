@@ -27,7 +27,7 @@
    - Xóa (Delete / Forget) các nút không còn hoạt động.
 
 6. **High-Speed Binary Tensor Transport**:
-   - Truyền nhận Tensor dạng binary không làm suy giảm độ chính xác qua Custom TCP sockets, kết hợp mã hóa AES-GCM cho bảo mật cấp biên.
+   - Truyền nhận Tensor dạng binary không làm suy giảm độ chính xác qua Custom TCP sockets, bảo vệ bằng mutual TLS với CA riêng của từng cụm.
 
 ---
 
@@ -44,6 +44,13 @@ Sau đó mở trình duyệt tại: `http://localhost:8080` (hoặc `http://<IP_
 ```cmd
 run_win_host.bat
 ```
+
+### Ghép máy Worker vào cụm (bảo mật mTLS)
+Mỗi máy tự tạo chứng chỉ ở lần chạy đầu (`certs/`, không commit lên git). Máy Host giữ CA của cụm; máy Worker xin chứng chỉ từ Host một lần, dùng chung token `ORCHEST_DASHBOARD_TOKEN`:
+```bash
+python scripts/join_cluster.py --host-url http://<IP_HOST>:8000 --ca-fingerprint "<fingerprint Host hiển thị>"
+```
+Private key không rời khỏi máy Worker. Xem mô hình bảo mật: [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md).
 
 ---
 

@@ -13,7 +13,13 @@ Set the **exact same token** on the Host and every remote Worker:
 export ORCHEST_DASHBOARD_TOKEN="my-super-secret-orchest-token-2026"
 ```
 
-*(Note: TLS certificates in `OC/certs/` are used for Raw TCP/ZMQ/gRPC transport. For quick internal testing without mTLS setup, you may set `ORCHEST_ALLOW_INSECURE_TRANSPORT=1`, or keep `OC/certs/` on both machines.)*
+Tensor traffic between machines uses mutual TLS with a CA that belongs to **your** cluster. The host creates it on first start (`OC/certs/`, never committed). A LAN or VM worker joins once, with the same token:
+
+```bash
+python scripts/join_cluster.py --host-url http://<HOST_IP>:8000 --ca-fingerprint "<fingerprint shown by the host>"
+```
+
+`apps/worker_node.py --host-url ...` (direct mode) does this automatically; Colab workers with `--reverse-tunnel` need no certificate. Details and threat model: [SECURITY_MODEL.md](SECURITY_MODEL.md). For a quick local demo without mTLS only, `ORCHEST_ALLOW_INSECURE_TRANSPORT=1`.
 
 ---
 

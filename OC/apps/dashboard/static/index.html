@@ -451,6 +451,7 @@
                             </div>
                             <div style="display: flex; align-items: center; gap: 8px;">
                                 <span class="connected-host-tag" id="worker-connected-host-badge" style="font-size: 0.75rem; padding: 3px 8px; border-radius: 6px; background: rgba(59, 130, 246, 0.15); color: var(--accent-cyan); border: 1px solid rgba(59, 130, 246, 0.3);">Host: Local Master</span>
+                                <button id="btn-worker-join-cluster" title="Get a certificate from this Host so it can open mTLS connections to this worker" style="display: none; font-size: 0.75rem; padding: 3px 8px; border-radius: 6px; background: rgba(168, 85, 247, 0.15); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.35); cursor: pointer;">🔐 Join cluster</button>
                                 <span class="chat-speed-tag" id="worker-chat-speed">Stream Active</span>
                                 <button class="btn-chat-clear" id="btn-worker-chat-clear" title="Clear Shared Chat History" style="background: rgba(255,255,255,0.05); border: 1px solid var(--panel-border); color: var(--text-muted); border-radius: 6px; padding: 4px 8px; cursor: pointer; font-size: 0.75rem; transition: all 0.2s;">🗑️ Clear</button>
                                 <button class="btn-card-toggle" data-toggle-target="card-worker-chat" title="Collapse / Expand Section">
@@ -987,6 +988,18 @@
                     <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem; color: var(--text-muted);">
                         <div>Token status: <strong id="remote-token-status">Checking...</strong> &nbsp;|&nbsp; Active tunnels: <strong id="remote-tunnel-count">0</strong></div>
                         <button class="btn btn-secondary" id="btn-copy-colab-cmd" style="padding: 4px 10px; font-size: 0.78rem;">📋 Copy Command</button>
+                    </div>
+                </div>
+
+                <div style="padding: 14px; border-radius: 10px; background: rgba(168, 85, 247, 0.08); border: 1px solid rgba(168, 85, 247, 0.25);">
+                    <h4 style="margin: 0 0 8px 0; color: #c084fc;">3. Join this Host's cluster (LAN / VM worker, mTLS)</h4>
+                    <p style="margin: 0 0 8px 0; font-size: 0.86rem; color: var(--text-muted);">
+                        Run once on each LAN or VM worker (same <code>ORCHEST_DASHBOARD_TOKEN</code>). The worker keeps its private key and receives a certificate signed by this Host. Check that the worker prints the same fingerprint:
+                    </p>
+                    <div style="margin-bottom: 8px; font-size: 0.85rem;">Host CA fingerprint: <strong id="remote-ca-fingerprint" style="font-family: monospace;">…</strong></div>
+                    <pre id="remote-join-cmd" style="margin: 0 0 8px 0; padding: 10px; border-radius: 6px; background: rgba(0,0,0,0.4); color: #e9d5ff; font-size: 0.8rem; overflow-x: auto; white-space: pre-wrap;">Loading...</pre>
+                    <div style="display: flex; justify-content: flex-end;">
+                        <button class="btn btn-secondary" id="btn-copy-join-cmd" style="padding: 4px 10px; font-size: 0.78rem;">📋 Copy Command</button>
                     </div>
                 </div>
             </div>
