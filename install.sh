@@ -14,7 +14,7 @@ echo "========================================================================"
 echo "  Orchest Computing - Smart Installer (macOS / Linux / Cloud VM)"
 echo "========================================================================"
 
-if [ -z "${ORCHEST_HOME:-}" ] && [ -z "${ORCHEST_NONINTERACTIVE:-}" ] && [ -t 0 ] && [ ! -d "$DEFAULT_HOME/app/OC" ] && [ ! -f "$DEFAULT_HOME/.install_complete" ]; then
+if [ -z "${ORCHEST_HOME:-}" ] && [ -z "${ORCHEST_NONINTERACTIVE:-}" ] && [ ! -d "$DEFAULT_HOME/app/OC" ] && [ ! -f "$DEFAULT_HOME/.install_complete" ]; then
   CHOSEN_DIR=""
   if [ "$(uname -s)" = "Darwin" ] && command -v osascript >/dev/null 2>&1; then
     echo "Opening folder picker dialog (or cancel to enter path in terminal)..."
@@ -23,8 +23,8 @@ if [ -z "${ORCHEST_HOME:-}" ] && [ -z "${ORCHEST_NONINTERACTIVE:-}" ] && [ -t 0 
     CHOSEN_DIR="$(osascript -e "try" -e "POSIX path of (choose folder with prompt \"Select Orchest Computing install folder\" default location POSIX file \"$PARENT_DEF\")" -e "on error" -e "\"\"" -e "end try" 2>/dev/null || true)"
     CHOSEN_DIR="${CHOSEN_DIR%/}"
   fi
-  if [ -z "$CHOSEN_DIR" ]; then
-    read -r -p "Install directory [Press Enter for default: $DEFAULT_HOME]: " CHOSEN_DIR
+  if [ -z "$CHOSEN_DIR" ] && { [ -t 0 ] || [ -r /dev/tty ]; }; then
+    read -r -p "Install directory [Press Enter for default: $DEFAULT_HOME]: " CHOSEN_DIR </dev/tty || true
   fi
   ORCHEST_HOME="${CHOSEN_DIR:-$DEFAULT_HOME}"
 else
