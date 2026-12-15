@@ -1,0 +1,155 @@
+\section{System Requirements}
+\label{sec:requirements}
+
+This section is common work of the group. Requirements were collected from three sources: the
+problem statement of Section~\ref{sec:problem}, the review rounds with the supervisor (which
+produced most of the requirements on evaluation and security), and our own use of early versions
+of the system on our machines.
+
+\subsection{Actors and Operating Context}
+
+Orchest is installed as the same application on every machine; the role a machine plays is chosen
+at run time. Three human actors and three kinds of machine are distinguished.
+
+\begin{itemize}
+  \item \textbf{Host operator.} The person at the machine that coordinates the swarm (the
+        \emph{host}). Selects the model, triggers planning, starts and stops the inference engine,
+        manages the fleet and owns the certificate authority of the cluster.
+  \item \textbf{Worker owner.} The person who lends a machine to the swarm (a \emph{worker}).
+        Decides whether the machine participates, may accept or reject each request to load layers,
+        and can chat through the swarm from the worker's own dashboard.
+  \item \textbf{Chat user.} Anyone who types a prompt in the dashboard of the host or of a worker.
+  \item \textbf{Host node, LAN worker node, remote worker node.} A remote worker is a machine
+        outside the LAN: a cloud VM with a reachable address (\emph{direct} mode) or a machine
+        behind NAT such as a Google Colab notebook (\emph{reverse-tunnel} mode).
+\end{itemize}
+
+\subsection{Functional Requirements}
+
+Table~\ref{tab:fr} lists the functional requirements. The last column gives the section in which
+the corresponding design or implementation is described.
+
+\begin{longtable}{p{1.2cm}p{10.2cm}p{2.5cm}}
+\caption{Functional requirements.}\label{tab:fr}\\
+\toprule
+\textbf{ID} & \textbf{Requirement} & \textbf{Addressed in}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{ID} & \textbf{Requirement} & \textbf{Addressed in}\\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\multicolumn{3}{l}{\emph{Cluster formation and membership}}\\
+FR-01 & A node shall profile its own hardware: operating system, CPU, RAM, accelerators (CUDA, Apple MPS or CPU fallback), free accelerator memory, temperature and an estimate of compute speed. & \ref{sec:impl-profiling}\\
+FR-02 & Nodes on the same LAN shall discover each other without configuration; the host shall list discovered workers within a few seconds. & \ref{sec:impl-net}\\
+FR-03 & A worker outside the LAN shall be able to register with a host by URL, either directly or through an outbound reverse tunnel. & \ref{sec:impl-net}\\
+FR-04 & A machine shall join a cluster by enrolment: it obtains a certificate from the host's CA using a shared token, without any private key leaving a machine. & \ref{sec:security-design}\\
+FR-05 & The host operator shall be able to rename, enable, disable, ping and remove nodes; the settings shall persist across restarts. & \ref{sec:impl-dashboard}\\
+FR-06 & The host shall detect workers that stop sending heartbeats and exclude them from subsequent plans. & \ref{sec:impl-exec}\\
+\midrule
+\multicolumn{3}{l}{\emph{Planning}}\\
+FR-07 & Given a model and the enabled nodes, the system shall compute a partition of the layers into contiguous stages, choosing which nodes to use, their order and the cut points. & \ref{sec:solver-design}\\
+FR-08 & No plan shall be deployed in which the predicted memory of a stage exceeds the safety ceiling of its node, for the planned context length and number of concurrent sessions. & \ref{sec:costmodel}\\
+FR-09 & The planner shall support three objectives: single-request latency (sum), pipeline bottleneck, and makespan of $G$ micro-batches. & \ref{sec:solver-design}\\
+FR-10 & The operator shall be able to override the automatic plan with custom per-node ratios; a ratio plan that violates memory shall be refused with an explanation. & \ref{sec:impl-planner}\\
+FR-11 & The cost model shall be calibrated from measurements, at the levels of the whole fleet, the device type and the individual node. & \ref{sec:impl-calib}\\
+FR-12 & The system shall provide baselines and an exhaustive oracle scored by the same evaluator as the planner, and a reproducible evaluation script. & \ref{sec:impl-baselines}\\
+\midrule
+\multicolumn{3}{l}{\emph{Execution}}\\
+FR-13 & A worker shall download and load only the weight shards that contain its assigned layers (plus embeddings or head if it is the first or last stage). & \ref{sec:impl-exec}\\
+FR-14 & A worker owner shall be able to accept or reject a request to load layers, or enable automatic acceptance; every request shall be logged with time, host and layer range. & \ref{sec:impl-exec}\\
+FR-15 & The system shall generate text autoregressively across the stages and stream tokens to the user as they are produced. & \ref{sec:impl-exec}\\
+FR-16 & Every stage shall keep a KV cache per generation session so that each decode step computes and transfers one position; a stage whose cache disagrees with the host's view shall refuse to compute. & \ref{sec:runtime-design}\\
+FR-17 & A generation request that would exceed the context reserved by the deployed plan shall be refused before it starts. & \ref{sec:impl-exec}\\
+FR-18 & A prompt typed on a worker's dashboard shall be executed by the host's swarm and the conversation shall be shared between the dashboards. & \ref{sec:impl-dashboard}\\
+\midrule
+\multicolumn{3}{l}{\emph{Operation}}\\
+FR-19 & The dashboard shall show the topology, the current plan with per-stage predictions, engine state and loading progress per worker. & \ref{sec:impl-dashboard}\\
+FR-20 & The system shall list installed models with their size and state and delete a model or incomplete downloads safely. & \ref{sec:impl-dashboard}\\
+FR-21 & A node shall benchmark its hardware on demand and periodically while idle. & \ref{sec:impl-profiling}\\
+FR-22 & The application shall check for, verify and apply updates, preserving models, credentials and settings. & \ref{sec:deployment}\\
+FR-23 & The system shall provide a measurement harness for fidelity, latency, memory and physical regret on a real cluster. & \ref{sec:hw-protocol}\\
+\end{longtable}
+
+\subsection{Non-Functional Requirements}
+
+\begin{longtable}{p{1.3cm}p{2.5cm}p{10.1cm}}
+\caption{Non-functional requirements.}\label{tab:nfr}\\
+\toprule
+\textbf{ID} & \textbf{Quality} & \textbf{Requirement}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{ID} & \textbf{Quality} & \textbf{Requirement}\\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+NFR-01 & Correctness & Distributed generation shall be numerically equivalent to single-machine generation with the same weights and precision: identical greedy tokens, logits within $10^{-4}$ in 32-bit tests.\\
+NFR-02 & Optimality & For fleets within the configured limit (12 nodes) the planner shall return a global optimum of the stated objective over all ordered node subsets and contiguous cuts; this shall be verified against exhaustive search.\\
+NFR-03 & Planning time & Planning shall take well under one second for typical fleets (up to 6 nodes, up to 64 layers) and remain usable up to 10 nodes; the number of cost-model evaluations shall grow as $O(KL^2)$.\\
+NFR-04 & Memory safety & Calibration may tighten but never loosen the memory constraint; the safety factor $\alpha$ (default 0.90) shall be configurable.\\
+NFR-05 & Security & Tensor transport shall be encrypted and mutually authenticated by default and shall \emph{fail closed}: a missing or broken credential set stops the transport instead of downgrading to plaintext. Insecure mode requires an explicit environment variable.\\
+NFR-06 & Security & The management API shall be reachable from other machines only with a shared token of at least 16 characters, compared in constant time; without a configured token remote access is refused.\\
+NFR-07 & Security & No credential shall be stored in the repository or in release archives; a worker shall load only models on its allow-list and shall not execute code shipped with a model unless explicitly enabled.\\
+NFR-08 & Portability & One code base shall run on Windows 10/11, macOS (Apple Silicon and Intel) and Linux, with CUDA, MPS or CPU, without source changes.\\
+NFR-09 & Robustness & Network input shall be validated before allocation (bounded header and tensor sizes, checksum, rejection of NaN/Inf payloads); a failure in one request shall not take down the connection handler.\\
+NFR-10 & Usability & A new user shall be able to install with one command or one double-click and operate the system entirely from the browser; the dashboard shall explain refusals (memory, token, allow-list) in plain language.\\
+NFR-11 & Reproducibility & Every reported number shall be regenerable from a versioned dataset by a script; held-out data shall be rejected by the fitting code.\\
+NFR-12 & Maintainability & The planning plane shall not import the execution plane and vice versa, except through the plan and trace data structures; public behaviour shall be covered by automated tests.\\
+\end{longtable}
+
+\subsection{Constraints, Assumptions and Acceptance Criteria}
+
+\paragraph*{Hardware and software environment.} Table~\ref{tab:env-req} lists what a machine needs
+to take part in a swarm. The requirements are deliberately modest; the purpose of the system is to
+use machines that could not run the model alone.
+
+\begin{table}[!htb]
+\centering
+\caption{Requirements on a participating machine.}
+\label{tab:env-req}
+\small
+\begin{tabular}{p{3.3cm}p{10.9cm}}
+\toprule
+\textbf{Item} & \textbf{Requirement}\\
+\midrule
+Operating system & Windows 10/11, macOS (Apple Silicon or Intel) or Linux; 64-bit\\
+Python & 3.9 or later (the installer creates a 3.12 environment)\\
+Accelerator & optional: NVIDIA GPU with CUDA, or Apple Silicon (Metal); CPU-only machines can participate\\
+Memory & enough free accelerator memory (or RAM) for at least one decoder block of the chosen model plus the framework runtime\\
+Disk & space for the weight shards of the assigned layers (a few GB for a 7B model in half precision)\\
+Network & same broadcast domain as the host for automatic discovery; otherwise an address reachable from the host (direct mode) or outbound HTTPS to the host (reverse tunnel)\\
+Ports & UDP 59001 (discovery), TCP 5555 (tensors), TCP 8000 (dashboard, enrolment, tunnel)\\
+Model access & Internet access to the model repository at first load, or pre-downloaded shards; an access token for gated models\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph*{Assumptions.} (A1) Enrolled members are trusted; the system protects the swarm from
+outsiders, not members from each other. (A2) The set of machines is stable during one generation;
+changes take effect at the next plan. (A3) A machine devotes its free accelerator memory, as
+observed at planning time, to the swarm up to the safety factor. (A4) All stages run the same
+model revision and data type; the host's plan fixes both.
+
+\paragraph*{Constraints.} (C1) Only decoder-only transformer models in the Hugging Face format
+whose blocks accept the library's cache interface are supported for cached decoding. (C2) Exact
+planning is limited to fleets of at most the subset limit (12 nodes by default). (C3) The project
+must not depend on a paid service: every external component (model hub, tunnel) has a free tier
+or a self-hosted alternative.
+
+\paragraph*{Acceptance criteria.} We use the following criteria to judge the project as a whole;
+Section~\ref{sec:conclusion} reports against the objectives they derive from.
+\begin{enumerate}
+  \item A model that fits on no single machine of a test fleet is planned without manual input and
+        the plan satisfies the memory constraint on every stage (FR-07, FR-08).
+  \item The planner's result equals the exhaustive optimum on all instances small enough to
+        enumerate (NFR-02).
+  \item Distributed generation reproduces single-machine generation token for token in the
+        automated tests (NFR-01).
+  \item A machine without valid credentials can neither join the transport nor call the
+        management API (NFR-05, NFR-06).
+  \item All reported numbers are reproducible by one command from versioned data (NFR-11).
+\end{enumerate}

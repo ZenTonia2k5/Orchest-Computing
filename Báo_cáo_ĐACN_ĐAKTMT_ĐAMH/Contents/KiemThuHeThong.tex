@@ -1,0 +1,812 @@
+\section{System Testing}
+\label{sec:testing}
+
+\subsection{Test Strategy (common)}
+\label{sec:test-strategy}
+
+Testing follows the structure of the system. The planning plane is pure computation, so it is
+tested against independent references: exhaustive search, brute force and simulation. The
+execution plane is tested against the unsliced model for numerical equivalence and against real
+sockets on the loopback interface for protocol behaviour. Security properties are tested
+negatively: each test tries something that must be refused. On top of the automated suite, a
+reproducible evaluation script regenerates every number of Section~\ref{sec:eval}, a
+discrete-event simulation studies the plans under concurrent load (Section~\ref{sec:load-sim}), and a
+measurement harness defines how the system is measured on physical machines
+(Section~\ref{sec:hw-protocol}).
+
+Three kinds of evidence appear in this section and are kept apart throughout:
+
+\begin{enumerate}
+  \item \textbf{Algorithmic optimality}: does the solver return the optimum of the stated objective
+        under the cost model? This is a mathematical property and is tested exactly.
+  \item \textbf{Prediction fidelity}: how far are the cost model's predictions from measured
+        times? This is measured on held-out samples.
+  \item \textbf{Physical regret}: how much slower is the chosen plan than the best plan
+        \emph{measured} on the cluster? This requires hardware measurements of several plans.
+\end{enumerate}
+
+\noindent Zero algorithmic regret says nothing about physical regret; conflating the two was the
+main methodological error of our first evaluation and the reason the three are now separate data
+structures in the code (\code{eval\_metrics.py}).
+
+\paragraph*{Automated suite.} The suite consists of 28 test modules with 193 test functions which
+expand, through parametrisation, to 266 test cases (Table~\ref{tab:tests}). Every test session
+creates its own throw-away certificate authority in a temporary directory, so tests never depend
+on credentials stored on the developer's machine. Tests that need a model build a tiny randomly
+initialised Qwen2 model (6 layers, hidden size 64, grouped-query attention with 4 heads and 2
+key/value heads), so the suite needs no download and no GPU. A run of the complete suite performed
+for this report on a Linux machine without GPU (Python 3.13, PyTorch 2.15, Transformers 5.27, only
+the packages of \code{requirements.txt} installed) gave \textbf{264 passed, 2 skipped} in about
+one minute. The two skipped cases are the gRPC transmission test and the gRPC fail-closed test,
+which require the optional \code{grpcio} package; the gRPC transport is therefore the one component
+not covered by that run.
+
+\begin{table}[!htb]
+\centering
+\caption{Automated tests by area. Cases exceed functions where tests are parametrised.}
+\label{tab:tests}
+\small
+\begin{tabular}{p{2.4cm}p{8.4cm}rr}
+\toprule
+\textbf{Area} & \textbf{Test modules} & \textbf{Functions} & \textbf{Cases}\\
+\midrule
+Planning plane (\SOne) & cost model and regret; fixed-order DP; subset DP; micro-batch objective; baselines; complexity; ablation; device calibration; multi-node partitioning; host planning & 88 & 157\\
+Execution plane (\STwo) & swarm inference; KV-cache pipeline; numerical auditor; tensor transport; connection pool; transport security; PKI; security policies; remote workers and tunnel; discovery; fault tolerance; micro-batcher; installed models; token store; updater; review regressions & 94 & 98\\
+Common & profilers; hardware measurement harness & 11 & 11\\
+\midrule
+\textbf{Total} & 28 modules & \textbf{193} & \textbf{266}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Tests of the Planning Plane (individual: \SOne)}
+\label{sec:test-partA}
+
+\paragraph*{Solver against exhaustive references.} \emph{Fixed-order DP versus oracle}: on small
+instances the dynamic program's objective equals that of the exhaustive enumeration of all cut
+vectors. \emph{Subset DP versus brute force}: for random instances the subset program attains the
+optimum found by enumerating every ordered node subset and every composition of the layers, also
+under asymmetric link costs, and equals the permutation oracle on instances built from the real
+cost model. \emph{Structural properties}: no returned plan uses a node twice; a weak node in the
+middle of the fleet is skipped (which the fixed-order program cannot do, and the test asserts a
+strict improvement); the sum and bottleneck objectives select different plans on a skewed fleet;
+unknown objectives, empty inputs, a fleet above the subset limit and a model that fits nowhere are
+handled with explicit errors.
+
+\paragraph*{Micro-batch objective.} Three levels are tested. (i) The closed form of
+Equation~\eqref{eq:makespan} equals a discrete-event simulation of the flow shop for 20 random
+pipelines and $G \in \{1,2,3,7,32\}$. (ii) The threshold-enumeration solver equals brute force on
+40 random instances (3 to 6 layers, 2 or 3 nodes, random capacities and link costs) for $G \in
+\{1,2,3,5,10,100\}$, and the returned plan really achieves the reported value. (iii) Random search
+finds instances on which both the sum-optimal and the bottleneck-optimal plan are \emph{strictly}
+worse than the $T_G$ optimum, confirming that the third objective is not redundant. Limit cases
+($G = 1$ gives the sum optimum, large $G$ reaches the bottleneck optimum) and invalid $G$ are
+covered.
+
+\paragraph*{Complexity.} Wall-clock assertions are fragile, so complexity is tested by
+\emph{counting}. A wrapper around the layer list counts element accesses. Doubling $L$ must roughly
+quadruple the accesses of both solvers and of the feasible-ratio repair (it would multiply them by
+eight if a segment query were $O(L)$), and a single segment query with cached prefix sums must
+touch a constant number of layers whatever its length. Cached and uncached queries are asserted to
+return identical values.
+
+\paragraph*{Cost model.} Twenty-five tests pin the formulas of Section~\ref{sec:costmodel}: scaling
+of the KV cache with context, concurrency and key/value heads; preservation of GQA parameters when
+extracting a configuration; the transient-activation and workspace terms per device type; the
+footprint identity (the total equals the sum of its seven terms) and the feasibility condition for
+several $\alpha$; the quadratic attention term; the six communication terms and their dependence
+on the endpoints' accelerators; the payload being $S$ positions in prefill and one in decode, and
+scaling with the batch size; and the rule that memory calibration can only tighten feasibility.
+
+\paragraph*{Calibration and evaluation hygiene.} Tests assert that fitting on a held-out dataset or
+sample raises an error; that the frozen dataset reproduces the published factors and errors to the
+last digit; that the factor look-up order is node, device type, global; that a node factor
+actually changes the plan when two nodes of the same nominal speed differ in measured speed; that
+staging terms are fitted per device and applied per side; that regret is reported signed (a
+negative value is flagged as a discrepancy instead of being clipped to zero); and that samples
+derived from cluster measurements cover layer ranges and do not collide between nodes.
+
+\paragraph*{Planner integration.} Tests assert that the host's default planner is the calibrated
+subset program; that its plan is never worse than the fixed-order plan in discovery order; that the
+planned context reserves KV-cache memory; that a ratio plan violating memory is refused; that
+architecture values come from the model configuration; that per-call overrides and configuration
+validation work; and that the generator refuses a request beyond the planned context.
+
+\subsection{Tests of the Execution Plane (individual: \STwo)}
+\label{sec:test-partB}
+
+\paragraph*{Numerical equivalence.} The central tests compare distributed execution with the
+unsliced reference model that recomputes the full sequence at every step without any cache:
+
+\begin{itemize}
+  \item a three-stage pipeline with KV cache produces the same 24 greedy tokens and the same
+        next-token logits at every step (maximum absolute difference below $10^{-4}$), for both
+        attention implementations of the library;
+  \item the uncached pipeline path reproduces the reference logits of a full sequence;
+  \item the generator, using the cache, reproduces the reference token sequence;
+  \item the same holds when the second stage is a real worker process reached through the TCP
+        transport with mutual TLS on the loopback interface;
+  \item cache bookkeeping: after prefill each request ships exactly one position, releasing a
+        session frees it on every stage, and a desynchronised cache is detected instead of
+        producing output.
+\end{itemize}
+
+\noindent The numerical auditor (relative logit error, cosine similarity of hidden states,
+directional Kullback--Leibler divergence, greedy-token agreement) has its own unit tests and is
+the tool used for fidelity runs with real models.
+
+\paragraph*{Transport.} Round trips of tensors of several data types through the codec; encrypted
+packets with a fresh nonce each time; packets without tensor; rejection of payloads containing NaN
+or infinity; transmission over raw TCP and ZeroMQ sockets. The connection-pool tests assert that
+consecutive messages reuse one connection, that an acknowledgement travels on the same
+connection, that a pooled connection made stale by a server restart is replaced transparently,
+that a handler error returns an error and keeps the connection, that concurrent requests get
+separate connections, and that a time-out is \emph{not} retried.
+
+\paragraph*{Security (negative tests).} Without certificates the TCP server refuses to start and
+the TCP client refuses to send (and likewise the gRPC client, when that package is installed); plaintext works only with the explicit opt-in variable; a
+corrupt certificate is rejected. For the PKI: two installations obtain different CAs; a cluster is
+not overwritten without force; the formerly published CA is rotated and archived; an expiring node
+certificate is renewed; enrolment installs the host's CA while the private key stays local;
+enrolment without the token is refused; a pinned-fingerprint mismatch changes nothing on disk; a
+member cannot sign enrolments; a malformed CSR is rejected; a machine cannot join itself; the
+status endpoint exposes no secret; and mutual TLS between two credential directories works only
+after joining. For the API: loopback requests need no token, remote requests fail closed without a
+configured token, need the right token, a short token is refused, and a loopback request relayed
+by the public tunnel still needs the token. For the model policy: a model outside the allow-list
+is refused before any download, by the slicer and by the worker; pickle checkpoints are loaded in
+weights-only mode; deletion refuses a sibling directory sharing a prefix with the model folder.
+
+\paragraph*{Remote operation and life cycle.} Registration, heartbeat and unregistration of remote
+workers with the token; an end-to-end tensor exchange and ping through the reverse tunnel; manual
+addition of a node with a port probe; parsing of the public tunnel's URL; failure pruning by the
+fault monitor and the host's allow-list; the updater's refusal of a bad checksum before modifying
+any file, preservation of user data, conditional dependency installation and version ordering
+including pre-releases; and five regression tests for defects found in a code review (among them:
+a stop during engine warm-up must win and free memory).
+
+
+\subsection{Representative Test Cases and Traceability (common)}
+\label{sec:test-cases}
+
+Tables~\ref{tab:tc-a} and~\ref{tab:tc-b} list representative test cases of the two parts in the
+usual form (purpose, procedure, expected result). All listed cases pass in the run reported in
+Section~\ref{sec:test-strategy}. Table~\ref{tab:trace} then maps the requirements of
+Section~\ref{sec:requirements} to the test modules that cover them.
+
+\begin{longtable}{p{1.1cm}p{3.5cm}p{5.2cm}p{4.0cm}}
+\caption{Representative test cases of the planning plane (\SOne).}\label{tab:tc-a}\\
+\toprule
+\textbf{ID} & \textbf{Purpose} & \textbf{Procedure} & \textbf{Expected result}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{ID} & \textbf{Purpose} & \textbf{Procedure} & \textbf{Expected result}\\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+A-01 & Subset DP is optimal & Random cost tables; enumerate every ordered node subset and every composition of the layers; compare with the solver & Objective values equal; returned plan achieves the value\\
+A-02 & Agreement with the permutation oracle & Instances built from the real cost model; run the exhaustive oracle over all node orders & Same optimum as the subset DP\\
+A-03 & Skipping a weak middle node & Fleet (fast, weak, fast); compare subset DP and fixed-order DP & Subset DP omits the weak node and is strictly better\\
+A-04 & No node reuse & Inspect all plans returned on random instances & Every node appears at most once\\
+A-05 & Makespan formula & Simulate the flow shop for 20 random pipelines, $G \in \{1,2,3,7,32\}$ & Simulation equals $\sum t_s + (G-1)\max t_s$\\
+A-06 & Micro-batch solver is exact & 40 random instances, six values of $G$; brute force & Solver equals brute force to $10^{-12}$\\
+A-07 & Third objective is not redundant & Search random instances & Instances exist where both sum- and bottleneck-optimal plans are strictly worse\\
+A-08 & Quadratic growth & Count accesses to the layer list for $L$ and $2L$ & Ratio close to 4 (not 8) for both solvers\\
+A-09 & $O(1)$ segment query & Query segments of different lengths with cached prefix sums & Constant number of layer accesses\\
+A-10 & GQA is preserved & Extract configurations of GQA models; compute the KV cache & Key/value heads kept; cache scales with $h_{kv}$, not $h$\\
+A-11 & Payload per phase & Compute link costs for prefill and decode & $S$ positions in prefill, one in decode; scales with batch size\\
+A-12 & Memory calibration only tightens & Apply fitted memory factors below and above one & Factor below one has no effect; factor above one removes plans\\
+A-13 & Data quarantine & Call the fit with a held-out dataset and with a tagged sample & Error raised in both cases\\
+A-14 & Published numbers reproduce & Fit the frozen dataset; evaluate on its held-out split & Factor 0.688; errors 17.52\% and 4.65\%\\
+A-15 & KV cache affects validity & Plan a long-context scenario without the KV term; score with the full model & Plan is false-feasible\\
+A-16 & Deployed planner is the evaluated one & Construct a host with default settings and plan & Solver is the calibrated subset DP; KV memory reserved\\
+A-17 & Ratio plan refused when unsafe & Request ratios that overload a small node & Planning error naming the stage; nothing stored\\
+\end{longtable}
+
+\begin{longtable}{p{1.1cm}p{3.5cm}p{5.2cm}p{4.0cm}}
+\caption{Representative test cases of the execution plane (\STwo).}\label{tab:tc-b}\\
+\toprule
+\textbf{ID} & \textbf{Purpose} & \textbf{Procedure} & \textbf{Expected result}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{ID} & \textbf{Purpose} & \textbf{Procedure} & \textbf{Expected result}\\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+B-01 & Cached pipeline equals reference & Tiny Qwen2 model, three local stages, 24 greedy steps; reference recomputes without cache & Same tokens; logits within $10^{-4}$ at every step\\
+B-02 & Equivalence over the network & Second stage in a worker reached by TCP with mutual TLS & Same tokens and logits as the reference\\
+B-03 & One position per decode step & Inspect the input shape of every request after prefill & Sequence dimension equals 1\\
+B-04 & Cache desynchronisation is detected & Send a request with a wrong \code{past\_len} & Error raised; no output produced\\
+B-05 & Session release & Release a session and send a non-reset request & Error: no cache on this stage\\
+B-06 & Packet integrity & Corrupt the body; send NaN and Inf tensors & Checksum error; payload rejected\\
+B-07 & Fresh nonce & Encrypt the same tensor twice & Different ciphertexts; both decrypt correctly\\
+B-08 & Connection reuse & Send several messages to one peer; count opened connections & Exactly one connection\\
+B-09 & Recovery after restart & Restart the server between two messages & Second message succeeds on a new connection\\
+B-10 & No retry after time-out & Handler sleeps beyond the time-out; count handler invocations & Client reports failure; handler invoked once\\
+B-11 & Fail closed & Start server and client with an empty credential directory & Server refuses to start; client refuses to send\\
+B-12 & Explicit insecure opt-in & Same, with the opt-in variable set & Server starts without TLS and logs a warning\\
+B-13 & Enrolment keeps the key local & Enrol a worker directory with a host directory through an HTTP adapter & Worker trusts the host CA; private key unchanged and never transmitted\\
+B-14 & Pinned fingerprint & Enrol with a wrong pinned fingerprint & Refused; no file on the worker changed\\
+B-15 & mTLS only after joining & Exchange a tensor between two credential directories before and after enrolment & Fails before, succeeds after\\
+B-16 & Remote API fails closed & Call the API from a non-loopback address without a configured token & 403 with an explanatory message\\
+B-17 & Tunnel traffic is not ``local'' & Loopback request carrying proxy headers, without token & 403\\
+B-18 & Model allow-list & Dispatch a model outside the allow-list to a worker & Refused before any download; reason reported\\
+B-19 & Safe deletion & Request deletion of a sibling folder sharing a prefix with the model folder & Refused\\
+B-20 & Update integrity & Serve an archive whose checksum differs from the manifest & Update aborted; no file modified\\
+B-21 & Reverse tunnel end to end & Register a tunnelled worker; send a tensor and a ping through the tunnel & Reply tensor equals the handler's output; ping answered\\
+B-22 & Stop during warm-up & Start the engine and stop it while a stage is loading & State is stand-by; loaded components are freed\\
+\end{longtable}
+
+\begin{table}[!htb]
+\centering
+\caption{Traceability from requirements to test modules.}
+\label{tab:trace}
+\small
+\begin{tabular}{p{3.4cm}p{10.8cm}}
+\toprule
+\textbf{Requirements} & \textbf{Covering test modules}\\
+\midrule
+FR-01, FR-21 & \code{test\_profiler}\\
+FR-02, FR-06 & \code{test\_network\_discovery}, \code{test\_fault\_tolerance}\\
+FR-03 & \code{test\_remote\_and\_tunnel}\\
+FR-04, NFR-05, NFR-07 & \code{test\_pki}, \code{test\_transport\_security}, \code{test\_security\_policies}\\
+FR-05, FR-19 & \code{test\_env\_store}, \code{test\_review\_fixes}, \code{test\_updater} (cluster status)\\
+FR-07, FR-09, NFR-02 & \code{test\_subset\_dp\_partitioner}, \code{test\_dp\_partitioner}, \code{test\_multi\_node\_partitioning}, \code{test\_microbatch\_objective}\\
+FR-08, NFR-04 & \code{test\_cost\_model\_and\_regret}, \code{test\_ablation}\\
+FR-10, FR-17 & \code{test\_host\_planning}\\
+FR-11, NFR-11 & \code{test\_device\_calibration}, \code{test\_cost\_model\_and\_regret}\\
+FR-12 & \code{test\_partition\_baselines}, \code{test\_ablation}\\
+FR-13 to FR-16, NFR-01 & \code{test\_swarm\_inference}, \code{test\_kv\_cache\_pipeline}, \code{test\_numerical\_correctness}, \code{test\_security\_policies}\\
+FR-18, NFR-06 & \code{test\_security\_policies}, \code{test\_review\_fixes}\\
+FR-20 & \code{test\_installed\_models}, \code{test\_security\_policies}\\
+FR-22 & \code{test\_updater}\\
+FR-23 & \code{test\_hardware\_bench}\\
+NFR-03 & \code{test\_partition\_complexity}\\
+NFR-09 & \code{test\_tensor\_transport}, \code{test\_transport\_pool}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph*{Requirements verified by other means.} Portability (NFR-08) is verified by use: the
+application is developed and run on Windows with CUDA and on macOS with Apple Silicon, and the
+test suite runs on Linux without GPU. Usability (NFR-10) is addressed by design
+(Section~\ref{sec:ui-design}) and has not been evaluated with users. The separation of the planes
+(NFR-12) is visible in the import structure: the partitioner package imports only the profilers'
+data classes.
+
+\subsection{Evaluation of the Planner (individual: \SOne)}
+\label{sec:eval}
+
+All numbers of this subsection are produced by \code{scripts/reproduce\_evaluation.py} from the
+frozen dataset and are stored in \code{evaluation\_report.json}; re-running the script for this
+report reproduced the stored file exactly, apart from its time stamp.
+
+\subsubsection{Prediction fidelity on held-out data}
+
+The two held-out samples (prompt length 1024, which the fit never saw) are predicted with the
+uncalibrated model, with the global factor and with per-model factors
+(Figure~\ref{fig:heldout}, Table~\ref{tab:heldout}). Calibration reduces the mean absolute
+percentage error from 70.8\% to 17.5\% with one global factor and to 4.7\% with per-model factors.
+The remaining error of the global factor is concentrated on the larger model: one factor cannot
+describe two architectures whose effective throughput on the same GPU differs.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.62\textwidth]{Images/fig_heldout_error.pdf}
+\vspace{6pt}
+\caption{Absolute percentage error of the predicted single-layer prefill time on the two held-out
+samples.}
+\label{fig:heldout}
+\end{figure}
+
+\begin{table}[!htb]
+\centering
+\caption{Held-out prediction error of the compute model (measured on a CUDA device).}
+\label{tab:heldout}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+ & \textbf{Measured} & \textbf{Uncalibrated} & \textbf{Global factor} & \textbf{Per-model factor}\\
+\midrule
+Qwen2.5-0.5B, $S = 1024$ (ms) & 2.403 & 3.523 & 2.424 & 2.424\\
+Qwen2.5-1.5B, $S = 1024$ (ms) & 5.492 & 10.711 & 7.369 & 5.955\\
+\midrule
+MAPE (\%) & & 70.82 & 17.52 & 4.65\\
+RMSE (ms) & & 3.774 & 1.327 & 0.328\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph*{Limits of this result.} We do not want this table to be read as more than it is. The
+dataset has six samples from one device type; the held-out set has two. The samples are
+single-layer measurements, not whole stages. Devices of type MPS and CPU have no samples and
+therefore use the global factor. An earlier version of this project reported an error of 3.8\%
+with a narrow confidence interval; that figure came from adding synthetic Gaussian noise to
+simulated runs and was withdrawn when an independent re-run on measured data gave 17.5\%. The
+numbers above are the ones that survive that correction, and the per-node calibration path
+(Section~\ref{sec:impl-calib}) exists precisely so that cluster measurements can replace this
+small dataset.
+
+\subsubsection{Algorithmic optimality}
+
+On the instance embedded in the evaluation script (8 layers, two heterogeneous nodes, prompt 256)
+the dynamic program and the exhaustive oracle both predict 3.2\,ms; the algorithmic regret is zero
+with no discrepancy flag. Together with the randomised tests of Section~\ref{sec:test-partA} this
+supports requirement NFR-02. In the baseline experiment below, the subset program and the
+\emph{best fixed order} baseline (which runs the fixed-order program for all 24 orders of four
+nodes) agree in all 12 scenarios, which is a second, independent confirmation on realistic cost
+tables.
+
+\subsubsection{Comparison with baselines}
+
+\paragraph*{Setup.} The benchmark is \emph{model-based}: latencies are predicted by the calibrated
+cost model, not measured. It uses four synthetic nodes that resemble common personal hardware
+(Table~\ref{tab:nodes}), listed weakest first as the given discovery order; two models
+(Qwen2.5-1.5B and Qwen2.5-7B, half precision, analytic layer profiles); three networks (LAN:
+1\,Gbit/s, 1\,ms; Wi-Fi: 100\,Mbit/s, 5\,ms; mixed: LAN except the MacBook at 50\,Mbit/s, 8\,ms); and
+two workload contexts (short: prompt 512, context 1024, one session; long: prompt 4096, context
+8192, four sessions). The objective is single-request prefill latency. This gives 12 scenarios.
+
+\begin{table}[!htb]
+\centering
+\caption{Synthetic nodes of the benchmark (illustrative devices, not the machines of the team).}
+\label{tab:nodes}
+\small
+\begin{tabular}{llrr}
+\toprule
+\textbf{Node} & \textbf{Device type} & \textbf{Free accelerator memory (MB)} & \textbf{Estimated speed (TFLOP/s)}\\
+\midrule
+gtx1650\_4g & CUDA & 3\,500 & 3.0\\
+m2\_16g & MPS & 10\,000 & 3.6\\
+rtx2060\_6g & CUDA & 5\,500 & 6.5\\
+rtx3060\_12g & CUDA & 11\,000 & 13.0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph*{Results.} Figure~\ref{fig:baselines} shows, for each method, the mean ratio of its
+predicted latency to that of the Orchest plan over the scenarios in which the method is feasible;
+Table~\ref{tab:scenarios} lists the scenarios, and Appendix~\ref{app:scenarios} every method in
+every scenario.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{Images/fig_baseline_ratios.pdf}
+\vspace{6pt}
+\caption{Mean predicted latency relative to the Orchest plan over 12 model-based scenarios, and
+number of scenarios in which each method yields a memory-feasible plan.}
+\label{fig:baselines}
+\end{figure}
+
+\begin{table}[!htb]
+\centering
+\caption{Plans chosen by Orchest and predicted prefill latency (ms) of selected methods
+(model-based). ``--'': no feasible plan.}
+\label{tab:scenarios}
+\small
+\begin{tabular}{p{2.6cm}p{5.3cm}rrrr}
+\toprule
+\textbf{Scenario} & \textbf{Orchest plan (node[layers])} & \textbf{Orchest} & \textbf{Fixed order} & \textbf{Compute-aware} & \textbf{Single node}\\
+\midrule
+1.5B, LAN, short & rtx3060[0..27] & 72.2 & 135.4 & 188.2 & 72.2\\
+1.5B, LAN, long & rtx3060[0..27] & 644.4 & 1\,154.8 & 1\,626.6 & 644.4\\
+1.5B, Wi-Fi, short & rtx3060[0..27] & 72.2 & 312.9 & 534.0 & 72.2\\
+1.5B, Wi-Fi, long & rtx3060[0..27] & 644.4 & 3\,368.1 & 4\,350.5 & 644.4\\
+1.5B, mixed, short & rtx3060[0..27] & 72.2 & 312.9 & 673.4 & 72.2\\
+1.5B, mixed, long & rtx3060[0..27] & 644.4 & 4\,376.2 & 5\,458.8 & 644.4\\
+\midrule
+7B, LAN, short & rtx3060[0..19], rtx2060[20..27] & 492.9 & 611.9 & 809.2 & --\\
+7B, LAN, long & rtx3060[0..16], m2[17..20], rtx2060[21..27] & 5\,423.3 & 5\,774.1 & 6\,770.6 & --\\
+7B, Wi-Fi, short & rtx3060[0..19], rtx2060[20..27] & 759.1 & 1\,410.6 & 1\,607.9 & --\\
+7B, Wi-Fi, long & rtx3060[0..16], m2[17..27] & 8\,479.0 & 12\,121.9 & 13\,118.4 & --\\
+7B, mixed, short & rtx3060[0..19], rtx2060[20..27] & 492.9 & 1\,734.6 & 1\,931.9 & --\\
+7B, mixed, long & rtx2060[0..6], rtx3060[7..23], gtx1650[24..27] & 5\,737.5 & 14\,706.6 & 15\,703.1 & --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent Four observations follow.
+
+\begin{enumerate}
+  \item \textbf{The planner is never beaten.} No method is better than the subset program in any
+        scenario, as optimality requires, and only the exhaustive \emph{best fixed order} matches
+        it everywhere.
+  \item \textbf{Not distributing is sometimes optimal, and the planner knows it.} Qwen2.5-1.5B fits
+        on the fastest node, and under this cost model every additional stage adds a transfer and
+        moves layers to a slower device. The planner therefore keeps the whole model on one node
+        in all six 1.5B scenarios, while every heuristic spreads the layers over all four nodes and
+        is 2.5 to 10.1 times slower. Distribution pays off when it is \emph{needed}: Qwen2.5-7B
+        fits on no single node, and the planner uses two or three of the four nodes.
+  \item \textbf{The order of the nodes matters more than the cut points.} The fixed-order program
+        optimises the cuts exactly but is bound to the discovery order, which here starts with the
+        weakest machine. It is on average 3.0 times slower than Orchest and up to 6.8 times in the
+        worst scenario. This is the practical argument for the subset formulation: discovery order
+        is arbitrary, and a planner should not depend on it.
+  \item \textbf{The plan adapts to network and context.} For the 7B model the planner selects
+        four different plans across the six scenarios. With a slow link to the MacBook (mixed
+        network) and a long context it avoids the MacBook entirely and brings in the small 4\,GB
+        card for the last four layers instead; with uniform Wi-Fi it prefers a single cut. The
+        equal-layer heuristic is infeasible in all six 7B scenarios because seven layers of the 7B
+        model exceed the 4\,GB card.
+\end{enumerate}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{Images/fig_scenarios_7b.pdf}
+\vspace{6pt}
+\caption{Predicted prefill latency for Qwen2.5-7B in the six scenarios (logarithmic axis).}
+\label{fig:scen7b}
+\end{figure}
+
+\subsubsection{Ablation of the cost model}
+
+Each variant plans with one component removed and its plan is scored by the full model
+(Table~\ref{tab:ablation}).
+
+\begin{table}[!htb]
+\centering
+\caption{Ablation over the 12 scenarios (model-based). Regret is relative to the plan chosen with
+the full model.}
+\label{tab:ablation}
+\small
+\begin{tabular}{p{5.4cm}rrrr}
+\toprule
+\textbf{Variant used for planning} & \textbf{Feasible under} & \textbf{False-} & \textbf{Scenarios} & \textbf{Mean / max}\\
+ & \textbf{full model} & \textbf{feasible} & \textbf{with regret} & \textbf{regret (\%)}\\
+\midrule
+Full model (reference) & 12 / 12 & 0 & 0 & 0 / 0\\
+Communication without staging terms & 12 / 12 & 0 & 1 & 0.003 / 0.03\\
+No calibration & 12 / 12 & 0 & 1 & 0.003 / 0.03\\
+Memory without KV cache & 9 / 12 & 3 & 0 & 0 / 0\\
+Fixed discovery order (no assignment) & 12 / 12 & 0 & 12 & 200.2 / 579.1\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The ablation is informative also where it shows little. \emph{Node assignment} is by far the most
+valuable component: without it every scenario has regret, 200\% on average. The \emph{KV-cache
+term} does not change latency but changes \emph{validity}: in the three long-context scenarios of
+the 7B model the planner without it selects a two-stage plan (19 and 9 layers) that the full model
+rejects on both nodes, i.e.\ a plan that would be deployed and then run out of memory during
+generation. \emph{Staging terms and calibration}, in contrast, change the decision in only one
+scenario and by 0.03\%. We report this plainly: in these scenarios compute time dominates, and
+since only CUDA devices are calibrated, calibration rescales most nodes by the same factor and
+cannot reorder them. The value of calibration in this benchmark lies in the accuracy of the
+predicted latency (the previous subsection), not yet in better decisions; per-node factors are
+expected to matter when nodes of the same nominal speed differ in practice, which a unit test
+demonstrates on a constructed case.
+
+\subsubsection{Sensitivity to the safety factor and solver scalability}
+
+\paragraph*{Safety factor.} Table~\ref{tab:alpha} varies $\alpha$ for the hardest scenario. A
+smaller $\alpha$ leaves more headroom on every node and pushes layers from the fast node to slower
+ones: going from 0.90 to 0.70 costs 27\% of predicted latency, while going to 1.00 would gain 14\%
+at the price of no headroom at all. The default of 0.90 is a deliberate choice of safety over
+speed, and the knob is exposed to the operator.
+
+\begin{table}[!htb]
+\centering
+\caption{Effect of the safety factor $\alpha$ on the plan for Qwen2.5-7B, LAN, long context
+(model-based).}
+\label{tab:alpha}
+\small
+\begin{tabular}{rp{8.2cm}r}
+\toprule
+$\alpha$ & \textbf{Plan (node[layers])} & \textbf{Predicted latency (ms)}\\
+\midrule
+0.70 & rtx3060[0..12], m2[13..22], rtx2060[23..27] & 6\,891.1\\
+0.80 & rtx3060[0..14], m2[15..21], rtx2060[22..27] & 6\,157.2\\
+0.85 & rtx3060[0..15], m2[16..20], rtx2060[21..27] & 5\,703.8\\
+0.90 & rtx3060[0..16], m2[17..20], rtx2060[21..27] & 5\,423.3\\
+0.95 & rtx2060[0..7], m2[8..9], rtx3060[10..27] & 4\,969.9\\
+1.00 & rtx2060[0..7], m2[8], rtx3060[9..27] & 4\,689.4\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph*{Planning time.} Figure~\ref{fig:scaling} shows the wall-clock time of one planning call
+(cost tables plus dynamic program) for fleets of 2 to 10 nodes and 28, 48 and 64 layers. These
+timings were taken once for this report on a two-core Linux virtual machine with CPython 3.13 and
+are indicative; the script that produces them is included with the report sources. For the fleet
+sizes the project targets, planning is interactive: 26\,ms for 4 nodes and 28 layers, 0.19\,s for 8
+nodes and 28 layers, and below 1\,s for 8 nodes and 64 layers. The exponential factor becomes
+visible at 10 nodes (0.9\,s to 4.5\,s). The fixed-order program stays below 0.33\,s throughout, which
+is why it is kept as the fall-back above the subset limit.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.66\textwidth]{Images/fig_solver_scaling.pdf}
+\vspace{6pt}
+\caption{Planning time of the subset program (solid) and the fixed-order program (dashed) as a
+function of fleet size, for three model depths.}
+\label{fig:scaling}
+\end{figure}
+
+\subsection{Load Simulation (common)}
+\label{sec:load-sim}
+
+Section~\ref{sec:eval} scores a plan by the latency of \emph{one} request. A chat service shared by
+a team receives many. The runtime admits them concurrently: there is no generation lock in the
+dashboard, every request is a separate session with its own KV cache on each stage
+(Section~\ref{sec:impl-partB}), and the sessions therefore interleave on the nodes. This section
+asks what happens to a plan under such load (how many requests per second it sustains, how
+latency grows with load, and how many sessions are in flight at once) with a discrete-event
+simulation written in SimPy~\cite{simpy} (\code{OC/scripts/simulate\_load.py}).
+
+\paragraph*{What kind of evidence this is.} The simulation is \emph{not} a measurement. Its service
+times are the calibrated cost model's predictions for each stage (prefill and decode, compute and
+transfer), so every caveat of Section~\ref{sec:eval} applies, and one more: the decode term of the
+cost model is the least validated part of it (see the end of this section). The script has a second
+mode that replaces the predictions by timings measured on hardware (Section~\ref{sec:hw-protocol});
+the results below are from the model-based mode only.
+
+\subsubsection{Model and setup}
+
+\begin{itemize}
+  \item \textbf{Servers.} Every node is a single FIFO server: it runs one forward pass at a time.
+  \item \textbf{Sessions.} A request visits the stages of the plan in order for its prefill, then once
+        more per generated token. Between two visits it rejoins the queue of the next node, so
+        concurrent sessions are served round robin at token granularity. Sessions are not batched
+        together, as in the runtime.
+  \item \textbf{Transfers.} The activation transfer into a stage is a pure delay (no link
+        contention). The hop back to the host after the last stage and token sampling are not
+        modelled, exactly as in the planner's objective.
+  \item \textbf{Workload.} Poisson arrivals at rate $\lambda$; prompts of 512 tokens and 128 output
+        tokens (one prefill and 127 decode steps); service times multiplied by mean-preserving
+        log-normal noise with coefficient of variation 0.2.
+  \item \textbf{Scenarios.} The synthetic four-node fleet of Section~\ref{sec:eval} on the LAN
+        (1\,Gbps, 1\,ms), short context, for Qwen2.5-7B and Qwen2.5-1.5B. Five plans per model: the
+        Orchest plan with the default sum objective, the Orchest plan with the bottleneck objective
+        (Equation~\ref{eq:objectives}), and three baselines from Section~\ref{sec:eval}.
+  \item \textbf{Runs.} 1\,500 requests per run, the first 300 discarded, three seeds per point.
+        Offered loads go from 10\,\% to 95\,\% of the saturation rate of Orchest's default plan, and
+        beyond for plans with a higher capacity. Figures stop at 90\,\% of each plan's own
+        saturation rate: above it the finite runs are dominated by the transient, and the 95th
+        percentile varies by more than its own value between seeds.
+\end{itemize}
+
+For a request with $N$ output tokens, the busy time it puts on node $k$ is
+\begin{equation}
+  W_k \;=\; \sum_{s \,\text{on}\, k} \left( c^{\text{pre}}_s + (N-1)\, c^{\text{dec}}_s \right),
+  \qquad
+  \rho_k = \lambda W_k,
+  \qquad
+  \lambda_{\text{sat}} = \frac{1}{\max_k W_k},
+  \label{eq:saturation}
+\end{equation}
+where $c^{\text{pre}}_s$ and $c^{\text{dec}}_s$ are the compute times of stage $s$ for the prefill
+and one decode step. A plan is stable only for $\lambda < \lambda_{\text{sat}}$: its capacity is set
+by its busiest node, not by the sum of its stage times that the default objective minimises.
+
+\subsubsection{Validation of the simulator}
+
+Four checks are built into the script and run on every plan (Table~\ref{tab:sim-validation}). The
+first ties the simulator to the planner, the next two are exact laws of any stable queueing system,
+and the last compares a single-node plan with the closed-form processor-sharing
+result~\cite{harcholbalter}, which round-robin service at token granularity approximates.
+
+\begin{table}[!htb]
+\centering
+\caption{Checks of the simulator (both models, all plans). $\hat\lambda$ is the arrival rate actually
+drawn in the measurement window.}
+\label{tab:sim-validation}
+\small
+\begin{tabular}{p{3.6cm}p{5.2cm}p{5.0cm}}
+\toprule
+Check & Expected & Result\\
+\midrule
+V1: one request, no noise & simulated TTFT = planner's prediction; E2E = TTFT $+ (N-1)\times$ decode step & agree to within $2\times10^{-5}$\,ms on all ten plans\\
+V2: utilisation law & busy fraction of node $k$ $= \hat\lambda W_k$ (at 60\,\% load) & largest difference $2.1\times10^{-4}$\\
+V3: Little's law~\cite{little} & mean sessions in flight $= \hat\lambda \cdot \text{mean E2E}$ & largest relative difference 0.07\,\%\\
+V4: M/G/1 processor sharing & single-node plan (Qwen2.5-1.5B): $E[T] = E[S]/(1-\rho)$ & within $-6.7$\,\% to $+6.5$\,\% for $\rho$ from 0.31 to 0.83\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+V4 is an approximation by design: the prefill is a long first visit rather than an infinitesimal
+time slice, so exact agreement is not expected. A first run used the nominal $\lambda$ in V2 and
+V3 and was off by 14\,\%; the difference was the Poisson draw of that seed (130 arrivals), not the
+simulator, which is why the checks use $\hat\lambda$.
+
+\subsubsection{Results}
+
+Table~\ref{tab:load-results} and Figures~\ref{fig:load-latency}--\ref{fig:load-kv} summarise the
+runs. Node names are abbreviated (3060, 2060, M2 and 1650 for the four synthetic nodes).
+
+\begin{table}[!htb]
+\centering
+\caption{Load simulation (model-based). TTFT$_1$ and E2E$_1$: one request on an idle swarm.
+$\lambda_{\text{sat}}$: saturation rate (Equation~\ref{eq:saturation}); tok/s: $128\,\lambda_{\text{sat}}$.
+Safe: sessions that fit in stage memory at once. The last two columns are at 60\,\% of the
+saturation rate of Orchest's default plan (0.039 and 0.138 requests/s).}
+\label{tab:load-results}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}p{5.0cm}rrrrrrr}
+\toprule
+Plan & Stages & TTFT$_1$ & E2E$_1$ & $\lambda_{\text{sat}}$ & tok/s & Safe & TTFT p50 & E2E p95\\
+ & & (ms) & (s) & (req/s) & & & (s) & (s)\\
+\midrule
+\multicolumn{9}{l}{\textit{Qwen2.5-7B}}\\
+Orchest, sum (default) & 3060[0--19], 2060[20--27] & 493 & 21.9 & 0.065 & 8.3 & 4 & 0.57 & 113\\
+Orchest, bottleneck & 3060[0--15], 2060[16--21], M2[22--24], 1650[25--27] & 763 & 22.4 & 0.081 & 10.3 & 60 & 0.80 & 57\\
+Fixed-order DP & 1650[0], M2[1], 2060[2--7], 3060[8--27] & 612 & 22.2 & 0.065 & 8.3 & 4 & 0.66 & 113\\
+Compute-aware (repaired) & 1650[0--2], M2[3--6], 2060[7--13], 3060[14--27] & 809 & 22.5 & 0.092 & 11.8 & $\geq$64 & 0.84 & 47\\
+Equal layers (repaired) & 1650[0--4], M2[5--11], 2060[12--18], 3060[19--27] & 994 & 22.7 & 0.143 & 18.4 & 41 & 1.01 & 29\\
+\midrule
+\multicolumn{9}{l}{\textit{Qwen2.5-1.5B}}\\
+Orchest, sum (default) & 3060[0--27] & 72 & 4.4 & 0.230 & 29.4 & $\geq$64 & 0.09 & 31\\
+Orchest, bottleneck & 3060[0--16], M2[17--19], 2060[20--25], 1650[26--27] & 170 & 4.7 & 0.378 & 48.4 & $\geq$64 & 0.18 & 9\\
+Fixed-order DP & 1650[0], M2[1], 2060[2], 3060[3--27] & 135 & 4.6 & 0.257 & 32.9 & $\geq$64 & 0.15 & 19\\
+Compute-aware (repaired) & 1650[0--2], M2[3--6], 2060[7--13], 3060[14--27] & 188 & 4.7 & 0.459 & 58.8 & $\geq$64 & 0.19 & 7\\
+Equal layers (repaired) & 1650[0--6], M2[7--13], 2060[14--20], 3060[21--27] & 243 & 4.8 & 0.859 & 110.0 & $\geq$64 & 0.25 & 5\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\textwidth]{Images/fig_load_latency_7b.pdf}
+\caption{Qwen2.5-7B: median time to first token and 95th-percentile end-to-end latency against
+offered load (model-based simulation, mean of three seeds). Orchest's default plan and the
+fixed-order plan share their bottleneck node and coincide on the right.}
+\label{fig:load-latency}
+\end{figure}
+
+\paragraph*{1. The plan that is best for one request is not the plan that serves the most.} For
+Qwen2.5-7B, Orchest's default plan has the lowest single-request TTFT (493\,ms, against 994\,ms for
+equal layers) because it puts 20 of the 28 layers on the fastest node. That node then carries
+15.5\,s of busy time per request, and the plan saturates at 0.065 requests/s, while the
+equal-layer plan spreads the work and saturates at 0.143 requests/s (2.2 times more). At 60\,\% of
+Orchest's saturation rate, the 95th-percentile end-to-end latency is 113\,s for Orchest's plan and
+29\,s for equal layers. Its TTFT advantage survives as long as the queues are short: the median TTFT
+of Orchest's plan stays below that of equal layers up to at least 80\,\% of its own saturation
+rate and crosses it before 90\,\% (Figure~\ref{fig:load-latency}, left). The same pattern holds for Qwen2.5-1.5B, where Orchest keeps
+the whole model on one node (TTFT 72\,ms) and saturates at 0.230 requests/s against 0.859 for equal
+layers (3.7 times).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\textwidth]{Images/fig_load_tradeoff.pdf}
+\caption{Single-request latency against capacity for the five plans of each model
+(model-based). Lower TTFT is better, higher saturation rate is better: no plan is best on both.}
+\label{fig:load-tradeoff}
+\end{figure}
+
+\paragraph*{2. The bottleneck objective helps, but balances the wrong phase.} The planner's
+bottleneck objective raises the capacity of the 7B swarm by 25\,\% (0.081 requests/s) and of the
+1.5B swarm by 65\,\% (0.378 requests/s), at the cost of a higher TTFT (763\,ms and 170\,ms). It does
+not reach the equal-layer plan because it balances the \emph{prefill} time of the stages, whereas
+under load about 98\,\% of the busy time of a 128-token answer is \emph{decode}. Under the cost
+model, a decode step reads the stage weights at a fixed memory bandwidth whatever the device, so its
+time grows with the number of layers on a node and not with the node's compute speed, and the
+balanced split for decode is close to equal layers. Figure~\ref{fig:load-tradeoff} shows the
+resulting trade-off: no plan is best on both single-request latency and capacity.
+
+\paragraph*{3. More sessions are in flight than the plan was sized for.} The plans are sized for one
+session (concurrency 1 in the planning configuration). With the stage memory model of
+Section~\ref{sec:costmodel}, Orchest's 7B plan can hold the KV caches of at most four sessions at
+once, because its 20-layer stage already uses most of the node's memory. As there is no admission
+control, the number of sessions in flight follows the load: at 50\,\% of saturation it exceeds four
+for 3.2\,\% of the time, at 60\,\% for 8.3\,\% (with up to 20 sessions at once), and at 80\,\% for
+34\,\% of the time (Figure~\ref{fig:load-kv}). On hardware each of these intervals is a risk of an
+out-of-memory error on that stage. Plans that spread the layers leave room for 41 to 64 sessions and
+stay below their limit almost everywhere.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\textwidth]{Images/fig_load_kv_risk_7b.pdf}
+\caption{Qwen2.5-7B: share of time during which more sessions are in flight than the stage memory
+of the plan admits (model-based simulation). Orchest's default plan and the fixed-order plan
+coincide.}
+\label{fig:load-kv}
+\end{figure}
+
+\paragraph*{Limits of this simulation.} The decode term of the cost model has not been calibrated:
+the frozen calibration dataset contains prefill timings only, and the model reads weights at a fixed
+50\,GB/s on every GPU or Apple Silicon device (25\,GB/s on a CPU-only node). Real GPUs differ widely in memory bandwidth, so on hardware the
+balanced split shifts towards nodes with faster memory, and the exact capacities above will change.
+The structural result does not depend on that constant: by Equation~\ref{eq:saturation}, a plan that
+concentrates most layers on one node is capped by that node's busy time per request, whatever the
+per-layer cost. Network contention, the return hop to the host and batching across sessions are not
+modelled. The trace-driven mode of the script replays the same experiment with stage timings
+measured on the team's machines (Section~\ref{sec:hw-protocol}).
+
+\paragraph*{Consequences for the design.} Three changes follow, listed as future work in
+Section~\ref{sec:conclusion}: an objective that minimises $\max_k W_k$ (prefill plus decode busy
+time per node), which the bottleneck DP can solve by substituting $W_k$ for the stage time; an
+admission limit equal to the number of sessions the plan's memory admits, with further requests
+queued at the host; and sizing the planner's concurrency parameter from the expected load, since by
+Little's law the mean number of sessions in flight is $\lambda$ times the mean end-to-end latency.
+
+\subsection{Measurement Protocol for Physical Clusters (common)}
+\label{sec:hw-protocol}
+
+Model-based results answer whether the planner is right \emph{about its model}. Whether the model
+is right about the world must be measured, and measuring a distributed system carelessly produces
+flattering numbers. The harness (\code{measure\_hardware.py}) therefore fixes the protocol.
+
+\begin{itemize}
+  \item \textbf{Fidelity.} A fixed set of 100 prompts (10 topics by 10 task templates, English and
+        Vietnamese, versioned and never edited) is decoded greedily by the distributed pipeline
+        with KV cache and by the unsliced model on one machine, with the same weights, data type
+        and tokeniser. Reported: prompts with exactly matching token sequences, the matched-prefix
+        token rate, the first diverging step, and the maximum absolute and relative logit
+        differences up to and including that step.
+  \item \textbf{Latency.} Candidate plans are described in a plans file together with the
+        planner's prediction for each. For every plan the harness measures warm time to first
+        token (from submitting the tokenised prompt to holding the first sampled token; includes
+        all stage compute and transfers, excludes tokenisation, loading and deployment), time per
+        output token over the cached decode steps, and end-to-end time, with prompts of an exact
+        token length. Plans are measured over several rounds, in a freshly shuffled order in each
+        round, after discarding warm-up requests, so that thermal state and background load do not
+        systematically favour one plan.
+  \item \textbf{Physical regret without winner's curse.} If the same observations were used both to
+        pick the empirically best plan and to report its latency, the best plan would look better
+        than it is. Observations of each plan therefore alternate between a \emph{selection} half,
+        used only to pick the best plan, and an \emph{evaluation} half, used only to report
+        latencies. Physical regret is the evaluation-half mean of Orchest's plan minus that of the
+        selected best plan, with a bootstrap 95\% confidence interval.
+  \item \textbf{Memory.} Peak accelerator memory per stage and every load failure or out-of-memory
+        error are recorded per plan and compared with the predicted feasibility, giving a
+        false-feasible rate (predicted to fit, failed in practice) and a false-infeasible rate.
+  \item \textbf{Closing the loop.} Per-stage prefill timings from the latency experiment are
+        exported as calibration samples tagged with node and device type, to be split by prompt
+        length into calibration and held-out sets like the frozen dataset.
+\end{itemize}
+
+\paragraph*{Preparing a run.} Two helpers and a runbook make the protocol repeatable on any pair
+of machines. \code{predict\_hardware\_plans.py} reads the plans file and a short description of the
+nodes (free accelerator memory and measured TFLOPs from the dashboard, link round-trip time and
+bandwidth), fills in each plan's predicted TTFT and memory verdict with the calibrated cost model,
+and prints the plan the subset program would choose for those machines; it never overwrites its
+input. For clusters of more than two machines it can also generate the candidate plans itself
+(\code{--generate}): Orchest's plans under the sum and bottleneck objectives, the fixed-order
+program in the listed order, the best single node and the equal-layer and compute-aware
+heuristics, each with its prediction. Every worker must accept a direct TCP connection from the
+host (same network, VPN or a cloud VM with an open port); workers reached through the reverse
+tunnel cannot be measured by the harness, because the tunnel lives inside the dashboard process. Plan templates for the test bed are provided for Qwen2.5-3B, which does not fit on the host
+alone, so that the candidate plans really are distributed and two of them are predicted not to fit
+(a direct test of the memory verdict), and for Qwen2.5-1.5B, which tests whether the planner
+correctly keeps a model on one machine. The runbook (\code{docs/HARDWARE\_BENCHMARK\_RUNBOOK\_VI.md})
+lists the preparation steps (same commit, models downloaded in advance, network probed with
+\code{ping} and \code{iperf3}, machines on mains power) and the commands. Finally, the load
+simulation of Section~\ref{sec:load-sim} can be replayed from the measurements
+(\code{simulate\_load.py --trace}): per-stage prefill timings and the measured time per output
+token replace the cost model's predictions, which turns its capacity estimates from model-based
+into measurement-based ones.
+
+\paragraph*{Status.} The harness itself is covered by automated tests with in-process and loopback
+stages, including the selection/evaluation split, the regret computation and the handling of
+failing stages. The cluster measurements are being carried out on the team's two-machine test bed,
+a Windows laptop with an Intel Core i7-14650HX and an NVIDIA GeForce RTX~4060 as host and an Apple
+M1 computer with 8\,GB of unified memory as worker. Their results are \emph{not} included in the
+evaluation report on which this section is based, whose physical-regret and hardware-measurement
+sections are marked ``not measured''. We therefore make no claim in this report about measured
+end-to-end latency, measured physical regret or the false-feasible rate on hardware; the claims of
+this section are limited to (a) numerical equivalence established by the automated tests on small
+models, (b) prediction error on the frozen single-device dataset, and (c) decision quality under
+the cost model.
+
+% ---------------------------------------------------------------------------------------------
+% When OC/hardware_measurements.json is available (python OC/scripts/measure_hardware.py all ...),
+% replace the paragraph above by the measured results. Suggested table:
+%
+% \begin{table}[!htb]\centering
+% \caption{Measured latency per plan on the two-machine test bed (evaluation half, mean and 95\% CI).}
+% \small
+% \begin{tabular}{lrrrrl}
+% \toprule
+% Plan & Predicted TTFT (ms) & Measured TTFT (ms) & TPOT (ms) & Peak memory per stage (MB) & OOM\\
+% \midrule
+% orchest & & & & & \\
+% equal\_layers & & & & & \\
+% worker\_first & & & & & \\
+% host\_only & & & & & \\
+% \bottomrule
+% \end{tabular}\end{table}
+% ---------------------------------------------------------------------------------------------

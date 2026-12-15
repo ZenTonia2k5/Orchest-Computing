@@ -1,0 +1,252 @@
+\section{Introduction}
+\label{sec:introduction}
+
+\subsection{Problem Statement}
+\label{sec:problem}
+
+Large language models (LLMs) have moved from research artefacts to everyday tools, and with that
+move came a practical tension. The most convenient way to use a model is a hosted API, but a hosted
+API sends every prompt to a third party, costs money per token and stops working without an
+Internet connection. The alternative, running an open-weight model locally, keeps the data on the
+premises but collides with memory: in 16-bit floating point a 7-billion-parameter model needs
+roughly 14\,GB for its weights alone, before the key--value (KV) cache, the activations and the
+runtime of the deep-learning framework are counted. The laptops and desktop computers that students,
+small laboratories and small companies actually own have 4 to 12\,GB of GPU memory, or 8 to 16\,GB
+of unified memory on Apple Silicon.
+
+The usual answer is quantisation: store the weights in 4 or 8 bits and accept some loss of quality.
+This project explores the complementary answer. A group of people rarely owns one large machine,
+but it very often owns \emph{several small ones} on the same local network. A decoder-only
+transformer is a chain of identical blocks, so it can be cut between any two blocks: one machine
+runs layers $0..a$, sends the hidden states to the next machine, which runs layers $a{+}1..b$, and
+so on until the last machine produces the logits of the next token. Nothing is approximated; the
+distributed computation is numerically the same computation, placed on different hardware. We call
+such a group of cooperating machines a \emph{swarm}, and each machine's share of the model a
+\emph{stage} of the pipeline.
+
+Making this idea work as a usable system raises two groups of problems, and the project is
+organised around them.
+
+\paragraph*{Planning problems (which machine runs which layers).}
+The machines of a swarm are heterogeneous in every dimension that matters: a desktop with an NVIDIA
+GPU, a MacBook with unified memory and a thin laptop without a discrete GPU differ by an order of
+magnitude in speed, in memory and in the way memory is accounted for. The links between them differ
+too (wired Ethernet, Wi-Fi, a tunnel to a cloud VM). A good plan must therefore answer three coupled
+questions: which subset of the machines to use at all, in which order to chain them, and where to
+cut the layer sequence. A plan must first of all be \emph{feasible}: a stage that exceeds the
+memory of its machine crashes with an out-of-memory error at load time or, worse, in the middle of
+a long generation when the KV cache has grown. Among the feasible plans the planner should pick the
+one with the lowest latency, and the notion of latency itself depends on the workload: time to the
+first token for one interactive request, or the throughput-limiting stage when many requests are
+pipelined. Finally, any planner is only as good as its cost model, so the model has to be
+confronted with measurements without fooling oneself: fitting and evaluating on the same samples,
+or reporting the predicted optimum as if it were a measured one, are easy mistakes to make.
+
+\paragraph*{Execution problems (making the plan run).}
+Once a plan exists, each machine must obtain exactly the weights of its layers without downloading
+the whole model, must keep a KV cache for every active generation so that each new token costs one
+position of computation and one small tensor on the wire, and must exchange tensors quickly and
+safely with machines it has never seen before. Machines have to find each other without manual
+configuration, but a machine on the same Wi-Fi must not be able to join the swarm, read
+activations or command a worker merely because it speaks the protocol. Workers behind NAT (a
+Google Colab notebook, a virtual machine) cannot accept inbound connections at all. And the whole
+thing has to be operable by a person who is not its author: installed with one command, controlled
+from a browser, updated in place.
+
+The problem addressed by this project is therefore stated as follows.
+
+\begin{quote}
+\emph{Given a set of heterogeneous personal computers connected by a local network (optionally
+extended by cloud workers), design and implement a system that (i) automatically finds a
+memory-feasible, latency-optimal assignment of the layers of an open-weight LLM to those
+computers under an explicit and calibrated cost model, and (ii) executes autoregressive
+generation over that assignment correctly, efficiently and securely, with an interface usable by
+non-experts.}
+\end{quote}
+
+\subsection{Related Approaches}
+\label{sec:related}
+
+\paragraph*{Single-machine local inference.}
+Tools such as \texttt{llama.cpp}~\cite{llamacpp} make LLMs usable on consumer hardware mainly through
+aggressive quantisation and careful CPU/GPU kernels; serving systems such as vLLM~\cite{vllm}
+optimise throughput and memory management on data-centre GPUs. Both assume that the model, possibly
+compressed, fits on one machine. Orchest is complementary: it keeps the original precision and
+extends the memory available by adding machines. (\texttt{llama.cpp} also offers a remote-procedure
+backend for offloading layers to other hosts; the split is configured by the operator rather than
+optimised.)
+
+\paragraph*{Device--cloud partitioning.}
+Neurosurgeon~\cite{neurosurgeon} introduced layer-granular partitioning of a neural network between
+a mobile device and a data centre, choosing the cut with per-layer latency and energy regression
+models. DeepThings~\cite{deepthings} distributed convolutional networks over IoT clusters. These
+works established the idea that the cut point should be chosen from a performance model; they
+target two-tier topologies and convolutional models, not chains of many peers and autoregressive
+decoding with state.
+
+\paragraph*{Pipeline parallelism on edge clusters.}
+PipeEdge (first published as EdgePipe)~\cite{pipeedge} pipelines the shards of a transformer over
+heterogeneous edge devices and uses dynamic programming to find the partition that maximises
+throughput under heterogeneous compute, memory and bandwidth. EdgeShard~\cite{edgeshard} formulates
+joint device selection and model partitioning for LLMs across edge devices and cloud servers and
+solves it with dynamic programming for either latency or throughput. These two systems are the
+closest relatives of our planning plane, and we are explicit about the overlap: the structure of a
+dynamic program over (device subset, last device, layer prefix), with complexity exponential in the
+number of devices and quadratic in the number of layers, appears in this line of work and is
+\emph{not} claimed as a contribution of this project. Micro-batched pipelines are also known from
+training systems such as GPipe~\cite{gpipe}.
+
+\paragraph*{Volunteer and peer-to-peer swarms.}
+Petals~\cite{petals} lets volunteers on the Internet each serve a span of consecutive transformer
+blocks; a client routes its request through a chain of servers and can recover from servers that
+leave. The \texttt{exo} project~\cite{exo} joins everyday devices on a home network into one cluster
+and splits the model with simple proportional strategies (by default in proportion to device
+memory). Petals optimises for an open, unreliable, wide-area population; \texttt{exo} optimises for
+zero configuration. Neither computes a latency-optimal, memory-verified plan for a small fixed
+group of machines.
+
+\paragraph*{Position of this project.}
+Table~\ref{tab:related} summarises the comparison. Relative to the systems above, Orchest
+concentrates on the small private cluster and contributes in four places: (1) a cost model whose
+memory side covers the KV cache for the planned context and concurrency, transient activations,
+transport buffers, framework runtime and allocator overhead, so that ``feasible'' means feasible
+for the whole generation and not only at load time; (2) a calibration procedure with enforced
+separation of fitting data and held-out data, and an evaluation methodology that keeps apart three
+quantities that are often conflated: algorithmic optimality, prediction error and physical regret;
+(3) one shared evaluator under which the planner, an exhaustive oracle and all baselines are scored,
+together with an exact solver for the finite micro-batch objective; and (4) a complete, tested and
+secured runtime for mixed CUDA / Apple Silicon / CPU machines, including a per-cluster
+public-key infrastructure and NAT traversal, which the research prototypes above leave out of scope.
+
+\begin{table}[!htb]
+\centering
+\caption{Orchest compared with related systems. ``Optimised'' means the plan is the output of an
+optimisation over an explicit cost model.}
+\label{tab:related}
+\small
+\begin{tabular}{p{2.5cm}p{2.5cm}p{2.9cm}p{2.9cm}p{3.1cm}}
+\toprule
+\textbf{System} & \textbf{Target setting} & \textbf{Partition choice} & \textbf{Memory model} & \textbf{Security of the swarm}\\
+\midrule
+llama.cpp~\cite{llamacpp} & one machine (optional RPC hosts) & manual & weights (quantised) & not in scope\\
+Neurosurgeon~\cite{neurosurgeon} & mobile + cloud & optimised, one cut & not modelled & not in scope\\
+PipeEdge~\cite{pipeedge} & edge cluster & optimised (DP), throughput & device memory limit & not in scope\\
+EdgeShard~\cite{edgeshard} & edge + cloud & optimised (DP), latency or throughput & device memory limit & not in scope\\
+Petals~\cite{petals} & public Internet swarm & servers choose block spans & per server & open network\\
+exo~\cite{exo} & home cluster & proportional heuristics & device memory & trusted LAN\\
+\textbf{Orchest} (this work) & private LAN, optional cloud workers & optimised (subset DP), latency, bottleneck or $G$ micro-batches & weights, KV cache, activations, buffers, runtime, allocator & per-cluster CA, mutual TLS, token enrolment\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Objectives and Scope}
+\label{sec:objectives}
+
+The project has the following objectives.
+
+\begin{enumerate}
+  \item[O1.] \textbf{Formulate} the layer-placement problem for a heterogeneous swarm with an
+        explicit objective and explicit feasibility constraints, covering the prefill and decode
+        phases of autoregressive inference.
+  \item[O2.] \textbf{Solve} it exactly for the fleet sizes of interest (up to about a dozen
+        machines) and verify the solver against exhaustive search.
+  \item[O3.] \textbf{Calibrate and evaluate} the cost model honestly: measured data, a held-out
+        split that the fitting code refuses to touch, shared scoring for all methods, and a clear
+        statement of what has and has not been measured on hardware.
+  \item[O4.] \textbf{Execute} the chosen plan end to end with real models from the Qwen2.5 and
+        Gemma~2 families: selective weight loading, KV-cached decoding, and numerical equivalence
+        with single-machine inference.
+  \item[O5.] \textbf{Secure} the swarm: authenticated membership, encrypted tensor transport that
+        fails closed, access control on the management API, and a policy for which models a worker
+        is willing to load.
+  \item[O6.] \textbf{Package} the system for real use: one application for every role, a web
+        dashboard, installers for Windows, macOS and Linux, cloud and Colab workers, and updates.
+\end{enumerate}
+
+\paragraph*{In scope.} Inference (not training) of decoder-only transformer LLMs available in the
+Hugging Face format; contiguous layer partitioning (each machine holds one contiguous segment);
+swarms of 1 to 12 machines on a LAN, with optional workers reached directly or through a reverse
+tunnel; half-precision and full-precision weights.
+
+\paragraph*{Out of scope.} Quantisation and other model compression (orthogonal and combinable);
+tensor parallelism inside a layer; training and fine-tuning; privacy of activations against a
+malicious \emph{member} of the swarm (members are trusted once enrolled; Section~\ref{sec:security-design}
+states the threat model); automatic re-planning in the middle of a generation when a machine fails
+(failures are detected and the next plan excludes the machine, but an interrupted generation is not
+resumed).
+
+\subsection{Contributions}
+\label{sec:contributions}
+
+The concrete outcomes of the project are:
+
+\begin{itemize}
+  \item a \textbf{cost model} for distributed LLM inference with a six-term communication model and
+        a seven-term stage-memory model, all of whose segment queries run in $O(1)$ time through
+        prefix sums (Sections~\ref{sec:costmodel} and~\ref{sec:impl-cost});
+  \item an \textbf{exact partition solver}: a subset dynamic program over node sets with the
+        objectives \emph{sum}, \emph{bottleneck} and \emph{finite-$G$ micro-batch}, the last one
+        solved exactly by threshold enumeration, together with an exhaustive oracle and a suite of
+        seven baselines scored by one shared evaluator (Sections~\ref{sec:solver-design}
+        and~\ref{sec:impl-solver});
+  \item a \textbf{hierarchical calibration} of compute, memory and staging terms (global, device
+        type, node with shrinkage) with enforced data quarantine (Section~\ref{sec:impl-calib});
+  \item a \textbf{distributed runtime}: model slicing with selective shard download, pipeline
+        executor, per-session KV cache with consistency checks, and streaming generation
+        (Section~\ref{sec:impl-exec});
+  \item a \textbf{secure transport and membership layer}: framed binary tensor protocol, mutual TLS
+        with pooled connections, CurveZMQ and gRPC alternatives, UDP discovery, per-cluster
+        certificate authority with enrolment, reverse tunnel for NAT (Section~\ref{sec:impl-net});
+  \item an \textbf{operable product}: dashboard, model management, hardware benchmark, installers,
+        continuous release pipeline and over-the-air update (Sections~\ref{sec:impl-dashboard}
+        and~\ref{sec:deployment});
+  \item an \textbf{automated test suite} of 193 test functions and a reproducible evaluation
+        (Section~\ref{sec:testing}).
+\end{itemize}
+
+\subsection{Work Division: Common and Individual Content}
+\label{sec:workdivision}
+
+The project is carried out by two students in the interdisciplinary Computer Science -- Computer
+Engineering track, and its two halves follow the two disciplines. Table~\ref{tab:workdivision}
+states, for every part of the report and of the system, whether it is common work of the group or
+the individual work of one student. Individual chapters and sections additionally carry the name
+of the responsible student in their heading or opening sentence. The interface between the two
+halves is deliberately narrow: the planning plane produces a list of \code{SliceAssignment} records
+(node, first layer, last layer, predicted compute and transfer time, predicted memory) and the
+execution plane consumes it; in the other direction the execution plane produces per-stage timing
+and peak-memory traces that the planning plane consumes as calibration samples.
+
+\begin{table}[!htb]
+\centering
+\caption{Division of work. \SOne{} and \STwo{} refer to the students in the order of the cover page.}
+\label{tab:workdivision}
+\small
+\begin{tabular}{p{5.3cm}p{2.3cm}p{6.6cm}}
+\toprule
+\textbf{Content} & \textbf{Responsible} & \textbf{Where in the report}\\
+\midrule
+Problem statement, related approaches, objectives & Common & Section~\ref{sec:introduction}\\
+Background on transformers, autoregressive inference, parallelism and metrics & Common & Sections~\ref{sec:theory-llm}, \ref{sec:theory-metrics}\\
+Requirements and use cases & Common & Sections~\ref{sec:requirements}, \ref{sec:usecases}\\
+Overall architecture, data model, interface and data formats & Common & Sections~\ref{sec:erd}, \ref{sec:architecture}, \ref{sec:ui-design}\\
+Shared foundations (profilers, plan record), test strategy, traceability, load simulation, measurement protocol, conclusions & Common & Sections~\ref{sec:impl-profiling}, \ref{sec:test-strategy}, \ref{sec:test-cases}, \ref{sec:load-sim}, \ref{sec:hw-protocol}, \ref{sec:conclusion}\\
+\midrule
+\textbf{Planning plane}: optimisation background, cost model, calibration, partition solvers, baselines, ablation, planner integration in the host & \SOne{} (individual) & Sections~\ref{sec:theory-opt}, \ref{sec:costmodel}, \ref{sec:solver-design}, \ref{sec:impl-partA}, \ref{sec:test-partA}, \ref{sec:eval}\\
+\midrule
+\textbf{Execution plane}: networking and security background, model slicing, pipeline executor, KV cache, transport protocol, discovery, PKI and access control, reverse tunnel, dashboard, packaging and deployment & \STwo{} (individual) & Sections~\ref{sec:theory-sec}, \ref{sec:runtime-design}, \ref{sec:security-design}, \ref{sec:impl-partB}, \ref{sec:test-partB}, \ref{sec:deployment}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Report Organisation}
+
+Section~\ref{sec:theory} reviews the theoretical foundations and the technologies used.
+Section~\ref{sec:requirements} lists the functional and non-functional requirements and
+Section~\ref{sec:usecases} specifies the main use cases. Section~\ref{sec:design} presents the
+analysis and design: data model, architecture, the mathematical design of the planning plane and
+the protocol and security design of the execution plane. Section~\ref{sec:implementation}
+describes the implementation, in two individual parts. Section~\ref{sec:testing} reports testing
+and evaluation, Section~\ref{sec:deployment} deployment, and Section~\ref{sec:conclusion}
+concludes with a discussion of limitations and future work. The appendices list the HTTP API, the
+configuration variables and the complete per-scenario results.

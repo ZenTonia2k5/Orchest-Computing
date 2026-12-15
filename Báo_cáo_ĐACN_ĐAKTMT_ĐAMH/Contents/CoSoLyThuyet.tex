@@ -1,0 +1,397 @@
+\section{Theoretical Foundations and Technologies}
+\label{sec:theory}
+
+\subsection{Theoretical Foundations}
+
+\subsubsection{Decoder-only transformers and autoregressive inference (common)}
+\label{sec:theory-llm}
+
+\paragraph*{Structure of the model.}
+The models served by Orchest (Qwen2.5~\cite{qwen25} and Gemma~2~\cite{gemma2}) are decoder-only
+transformers~\cite{vaswani}. A prompt is tokenised into a sequence of $S$ integer token ids; an
+embedding table maps each id to a vector of dimension $H$ (the hidden size), giving a tensor of
+shape $[B, S, H]$ for batch size $B$. This tensor then passes through $L$ identical \emph{decoder
+blocks}. Each block contains (i) a self-attention sub-layer with query, key, value and output
+projections, and (ii) a feed-forward sub-layer which in these model families is a gated SwiGLU
+network~\cite{swiglu} with three projection matrices of inner width $I$ (the intermediate size);
+both sub-layers are preceded by RMS normalisation~\cite{rmsnorm} and wrapped in residual
+connections, and positions are injected by rotary embeddings~\cite{rope}. After the last block a
+final normalisation and the language-model head project the hidden state of each position to
+logits over the vocabulary. Figure~\ref{fig:transformer} shows the chain and the property that the
+whole project relies on: \emph{the only data that flows from block $\ell$ to block $\ell{+}1$ is one
+tensor of shape $[B,S,H]$}. A model can therefore be cut between any two blocks, and the cost of a
+cut is the cost of moving that tensor.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\footnotesize, node distance=3mm,
+  blk/.style={draw, rounded corners=2pt, minimum height=8mm, minimum width=13mm, fill=blue!6},
+  io/.style={draw, rounded corners=2pt, minimum height=8mm, minimum width=13mm, fill=gray!10},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[io] (tok) {token ids};
+\node[io, right=of tok] (emb) {embed};
+\node[blk, right=5mm of emb] (l0) {block 0};
+\node[blk, right=of l0] (l1) {block 1};
+\node[right=1mm of l1] (d1) {$\cdots$};
+\node[blk, right=1mm of d1] (la) {block $a$};
+\node[blk, right=9mm of la] (lb) {block $a{+}1$};
+\node[right=1mm of lb] (d2) {$\cdots$};
+\node[blk, right=1mm of d2] (ll) {block $L{-}1$};
+\node[io, right=5mm of ll] (head) {norm + head};
+\draw[arr] (tok)--(emb); \draw[arr] (emb)--(l0); \draw[arr] (l0)--(l1); \draw[arr] (la)--(lb);
+\draw[arr] (ll)--(head);
+\draw[dashed, red!70!black, thick] ($(la.east)+(4.5mm,7mm)$) -- ($(la.east)+(4.5mm,-9mm)$)
+   node[below, text=red!70!black] {cut: tensor $[B,S,H]$};
+\node[fit=(emb)(la), draw, dotted, inner sep=2.5mm, label={[font=\scriptsize]above:stage 0 (machine $u$)}] {};
+\node[fit=(lb)(head), draw, dotted, inner sep=2.5mm, label={[font=\scriptsize]above:stage 1 (machine $v$)}] {};
+\end{tikzpicture}
+\vspace{10pt}
+\caption{A decoder-only transformer as a chain of blocks. A cut between two blocks transfers one
+activation tensor; the first stage additionally owns the embedding table and the last stage the
+final normalisation and the language-model head.}
+\label{fig:transformer}
+\end{figure}
+
+\paragraph*{Prefill and decode.}
+Text generation is autoregressive: the model produces the distribution of token $S{+}1$ from tokens
+$1..S$, one token is sampled and appended, and the procedure repeats. Recomputing the whole
+sequence at every step would cost $O(S)$ block evaluations per position per step. The standard
+remedy is the \emph{key--value cache}: in self-attention, the key and value vectors of position
+$i$ depend only on positions $\le i$ (the attention mask is causal), so they can be stored and
+reused. Generation then has two phases with very different cost profiles:
+
+\begin{itemize}
+  \item \textbf{Prefill.} The whole prompt is processed once. All $S$ positions flow through every
+        block, the KV cache is filled, and the activation crossing a cut has $S$ positions. The
+        phase is compute-bound and determines the \emph{time to first token} (TTFT).
+  \item \textbf{Decode.} Each further step processes exactly one new position, attends to the
+        cached keys and values, and appends one entry to the cache. The activation crossing a cut
+        has a single position (for Qwen2.5-7B in half precision, $3584 \times 2 = 7168$ bytes), so
+        the phase is dominated by fixed per-message costs and by reading the weights, and
+        determines the \emph{time per output token} (TPOT).
+\end{itemize}
+
+\noindent A distributed runtime must preserve this structure: every stage keeps the cache of
+\emph{its own} layers, and only the hidden state of the new position travels. The size of the
+cache is one of the dominant terms of the memory model of Section~\ref{sec:costmodel}.
+
+\paragraph*{Grouped-query attention.}
+In classic multi-head attention each of the $h$ heads has its own key and value projections.
+Grouped-query attention (GQA)~\cite{gqa} shares one key/value head among a group of query heads,
+leaving $h_{kv} < h$ key/value heads. For the KV cache this is decisive: per layer and per position
+the cache stores $2\,h_{kv}\,d_h$ values (with head dimension $d_h = H/h$) instead of $2\,h\,d_h$.
+Qwen2.5-7B has $h = 28$ and $h_{kv} = 4$, so its cache is seven times smaller than a multi-head
+estimate would suggest: 1.75\,GB instead of 12.25\,GB for four concurrent 8192-token contexts. A
+planner that ignores GQA rejects feasible plans; a planner that ignores the cache accepts
+infeasible ones. Both errors are quantified in Section~\ref{sec:eval}.
+
+
+\paragraph*{Attention and the cache in formulas.}
+Let $x_i \in \mathbb{R}^H$ be the input of a block at position $i$. Self-attention computes, for
+every head, a query $q_i = W_Q x_i$, a key $k_i = W_K x_i$ and a value $v_i = W_V x_i$, and outputs
+\begin{equation}
+  y_i = W_O \sum_{j \le i} \operatorname{softmax}_j\!\left(\frac{q_i^{\top} k_j}{\sqrt{d_h}}\right) v_j ,
+  \label{eq:attention}
+\end{equation}
+where the restriction $j \le i$ is the causal mask. Two facts follow directly from
+Equation~\eqref{eq:attention}. First, $k_j$ and $v_j$ are functions of $x_j$ only, and $x_j$ itself
+depends only on positions up to $j$; appending a token never changes the keys and values of earlier
+positions, which is what makes caching them exact rather than approximate. Second, computing $y_i$
+for a new position needs \emph{all} cached keys and values of that block but nothing else from the
+past. A block is therefore a state machine whose state is its cache, and a distributed runtime
+must store that state next to the weights of the block: sending the cache along with the
+activation would turn a 7\,kB message into megabytes.
+
+\paragraph*{A worked example of memory.}
+Table~\ref{tab:memexample} makes the orders of magnitude concrete for Qwen2.5-7B in half precision.
+The weights of one decoder block are about 444\,MB and the 28 blocks together 12.2\,GB, already
+above the 11\,GB that a 12\,GB graphics card typically has free. The KV cache is small for one short
+conversation (2\,MB per block for a 1024-token context) but grows linearly with context length and
+with the number of concurrent sessions, reaching 64\,MB per block (1.75\,GB for the model) at four
+sessions of 8192 tokens. The activation that crosses a cut is 3.5\,MB for a 512-token prompt during
+prefill and 7\,kB per step during decode, a ratio of 512 that explains why the two phases must be
+priced separately.
+
+\begin{table}[!htb]
+\centering
+\caption{Sizes for Qwen2.5-7B in half precision ($H = 3584$, $I = 18944$, $h = 28$, $h_{kv} = 4$,
+$d_h = 128$), from the GQA-aware analytic layer profile used in the benchmark.}
+\label{tab:memexample}
+\small
+\begin{tabular}{p{7.2cm}rr}
+\toprule
+\textbf{Quantity} & \textbf{Per block} & \textbf{28 blocks}\\
+\midrule
+Weights & 444.5 MB & 12.2 GB\\
+KV cache, 1 session, context 1024 & 2 MB & 56 MB\\
+KV cache, 4 sessions, context 8192 & 64 MB & 1.75 GB\\
+Same cache if GQA were ignored ($h_{kv} = h$) & 448 MB & 12.25 GB\\
+\midrule
+Activation at a cut, prefill, 512 tokens & \multicolumn{2}{r}{3.5 MB}\\
+Activation at a cut, prefill, 4096 tokens & \multicolumn{2}{r}{28 MB}\\
+Activation at a cut, one decode step & \multicolumn{2}{r}{7 kB}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph*{Cost of one block.}
+For one position, the four attention projections cost about $4 \cdot 2H^2$ floating-point operations
+and the three feed-forward projections $3 \cdot 2HI$, so the per-token, per-layer work is
+\begin{equation}
+  f = 8H^2 + 6HI \quad \text{FLOPs}. \label{eq:flops}
+\end{equation}
+In addition the attention scores themselves cost work quadratic in the sequence length, about
+$2\,h\,S^2 d_h$ per layer during prefill. Equation~\eqref{eq:flops} and this quadratic term are the
+compute side of the cost model.
+
+
+\subsubsection{Edge inference, parallelism and evaluation metrics (common)}
+\label{sec:theory-metrics}
+
+\paragraph*{Ways to spread a model over machines.} Three forms of parallelism are used for neural
+networks. \emph{Data parallelism} replicates the whole model and splits the requests; it raises
+throughput but needs every machine to hold the full model, which is exactly what personal hardware
+cannot do. \emph{Tensor parallelism} splits the matrices inside each layer across devices; it
+needs several synchronised exchanges per layer and is practical only on the low-latency
+interconnects of a data centre. \emph{Pipeline parallelism} splits the model by depth, as in
+Figure~\ref{fig:transformer}; it needs one exchange per cut per forward pass and tolerates
+ordinary networks. Orchest uses pipeline parallelism because it is the only form whose
+communication volume (one activation per cut) is compatible with Ethernet and Wi-Fi, and the only
+one that reduces the memory needed per machine without modifying the model.
+
+\paragraph*{What pipeline parallelism does and does not give.} For a single request, the stages
+work one after another: while stage 2 computes, stage 1 is idle. Splitting a model over machines
+therefore does not by itself make one request faster; it makes a model \emph{runnable} that fits on
+none of the machines, at the price of the transfers. A speed-up appears only when several
+requests, or several micro-batches of one request, occupy different stages at the same time,
+which is the regime of the bottleneck and micro-batch objectives. This distinction is the reason
+the planner supports several objectives and the reason for the first observation of
+Section~\ref{sec:eval}.
+
+\paragraph*{Latency metrics of generation.} Three latencies describe a generation of $n$ tokens.
+\emph{Time to first token} (TTFT) is the delay between submitting the prompt and obtaining the
+first generated token; it is dominated by prefill. \emph{Time per output token} (TPOT) is the mean
+duration of the subsequent decode steps. \emph{End-to-end} time is $\text{TTFT} + (n-1)\,
+\text{TPOT}$. For a chat user TTFT determines perceived responsiveness and $1/\text{TPOT}$ the
+reading speed; a planner optimised for one is not necessarily optimal for the other.
+
+\paragraph*{Accuracy metrics of a cost model.} For measured times $t_i$ and predictions
+$\hat t_i$, $i = 1..n$,
+\begin{equation}
+  \text{MAPE} = \frac{100}{n}\sum_{i=1}^{n}\frac{|\hat t_i - t_i|}{t_i}, \qquad
+  \text{RMSE} = \sqrt{\frac{1}{n}\sum_{i=1}^{n}(\hat t_i - t_i)^2}.
+\end{equation}
+MAPE is scale-free and comparable across models; RMSE is in milliseconds and dominated by the
+largest samples. Both are meaningful only on samples not used for fitting.
+
+\paragraph*{Regret.} The quality of a \emph{decision} is measured by regret, the loss relative to
+the best alternative. We use two kinds and never mix them:
+\begin{equation}
+  \Delta_{\text{algo}} = T^{\text{model}}(P_{\text{solver}}) - \min_{P} T^{\text{model}}(P), \qquad
+  \Delta_{\text{phys}} = T^{\text{meas}}(P_{\text{solver}}) - \min_{P \in \mathcal{C}} T^{\text{meas}}(P),
+\end{equation}
+where $T^{\text{model}}$ is the latency predicted by the cost model, $T^{\text{meas}}$ a latency
+measured on hardware and $\mathcal{C}$ the set of candidate plans that were actually measured.
+$\Delta_{\text{algo}} = 0$ certifies the solver; it says nothing about $\Delta_{\text{phys}}$,
+which also depends on how well the model predicts reality. A further subtlety concerns
+$\Delta_{\text{phys}}$: if the minimum is taken over noisy measurements and the same measurements
+are then reported, the best plan appears better than it is (the \emph{winner's curse}), so
+selection and reporting must use disjoint observations. Both regrets are reported signed: a
+negative value does not mean ``better than optimal'' but reveals an incomplete reference set or
+inconsistent constraints, and is flagged instead of being clipped to zero.
+
+\subsubsection{Optimisation background (individual: \SOne)}
+\label{sec:theory-opt}
+
+\paragraph*{Chain partitioning.}
+Splitting a chain of $L$ tasks into contiguous segments assigned to processors is the classical
+\emph{chain partitioning} problem~\cite{bokhari,pinar}. When the order of the processors is fixed,
+a dynamic program over (number of processors used, length of the prefix covered) solves it in
+$O(KL^2)$ time, provided the cost of a segment can be queried in constant time, which is usually
+achieved with prefix sums. Minimising the sum of segment costs and minimising the maximum segment
+cost (the bottleneck) are both solvable this way.
+
+\paragraph*{Why the order matters.}
+In a homogeneous cluster the order of the processors is irrelevant. In a heterogeneous swarm it is
+part of the decision: the embedding table and the head live in the first and last stage, the
+segment a machine can hold depends on its memory, and the cost of a transfer depends on the two
+endpoints. If the order is imposed from outside (for example, the order in which machines happened
+to be discovered), the dynamic program optimises only the cut points for that one order. With $K$
+machines there are $\sum_{k=1}^{K} K!/(K{-}k)!$ ordered selections, which is 64 for $K = 4$ and
+exceeds $10^9$ for $K = 12$, so enumeration is not viable beyond small fleets.
+
+\paragraph*{Dynamic programming over subsets.}
+The Held--Karp algorithm for the travelling-salesman problem~\cite{heldkarp,bellman} avoids
+enumerating orders by observing that the future of a partial tour depends only on the \emph{set} of
+cities visited and the \emph{last} city, not on the order in which the set was visited. The same
+observation applies to pipeline planning: the future of a partial pipeline depends on the set of
+machines already used (each may be used at most once), the machine running the current last stage
+(it is the sender of the next transfer) and the number of layers already placed. This yields a
+state space of size $2^K \cdot K \cdot L$ instead of a factorial one. The same structure underlies
+the solvers of PipeEdge and EdgeShard~\cite{pipeedge,edgeshard}; Section~\ref{sec:solver-design}
+gives our formulation and its additions.
+
+\paragraph*{Flow shops and micro-batches.}
+When a request is split into $G$ independent micro-batches that follow each other through the
+pipeline, the pipeline behaves as a \emph{flow shop} with identical jobs: every stage is a single
+server with deterministic service time $t_s$ and jobs visit the stages in the same order. For
+identical jobs and unbounded buffers the completion time (makespan) of the last job has the closed
+form~\cite{pinedo}
+\begin{equation}
+  T_G = \sum_{s} t_s + (G-1)\,\max_s t_s , \label{eq:makespan}
+\end{equation}
+because the first job pays every stage once and each subsequent job leaves the pipeline one
+bottleneck period later. For $G = 1$ this is the sum objective; as $G \to \infty$ the bottleneck
+term dominates. Neither of the two classical objectives is optimal for a finite $G > 1$, which
+motivates the exact solver of Section~\ref{sec:solver-design}.
+
+
+\paragraph*{Why the makespan has this form.} Consider $G$ identical jobs through stages with
+service times $t_1, \dots, t_m$, each stage serving one job at a time in arrival order. Let
+$F_{g,s}$ be the time at which job $g$ leaves stage $s$. Then $F_{g,s} = \max(F_{g,s-1},
+F_{g-1,s}) + t_s$: a job starts on a stage when it has left the previous stage and the stage has
+released the previous job. By induction on $g$ one obtains $F_{g,s} = \sum_{r \le s} t_r + (g-1)
+\max_{r \le s} t_r$: the first job is never delayed, and every later job is spaced from its
+predecessor by exactly the largest service time seen so far, because slower upstream stages
+cannot feed a stage faster than that and faster upstream stages queue behind it. Setting $g = G$
+and $s = m$ gives Equation~\eqref{eq:makespan}. The formula requires the jobs to be independent;
+it does not hold for consecutive chunks of one prompt, whose attention needs the cache produced by
+the earlier chunks.
+
+\paragraph*{A small example of the three objectives.} Take two candidate pipelines for the same
+model: $P_1$ with stage times $(250, 240)$\,ms and $P_2$ with stage times $(215, 220, 215)$\,ms.
+For one request $P_1$ is better ($490 < 650$\,ms). The bottleneck favours $P_2$ ($220 < 250$\,ms).
+For $G$ micro-batches, $T_G(P_1) = 490 + 250(G-1)$ and $T_G(P_2) = 650 + 220(G-1)$, so $P_2$
+becomes better from $G = 7$ on. A planner that only knows the sum or only the bottleneck makes the
+wrong choice on one side of this threshold; Table~\ref{tab:microbatch} shows the same effect on a
+real scenario.
+
+\paragraph*{Calibration statistics.}
+A cost model built from first principles (FLOPs divided by a nominal device speed) is biased on
+real hardware. We correct it with multiplicative factors $\gamma = t_{\text{measured}} /
+t_{\text{predicted}}$ and use three standard tools. (i) The \emph{median} of the ratios is a robust
+location estimate when samples are few. (ii) \emph{Partial pooling}~\cite{gelmanhill} estimates a
+factor per machine when a machine has enough samples and falls back smoothly to the factor of its
+device type otherwise; in log space, with $n$ samples $r_1..r_n$, group factor $\gamma_d$ and prior
+weight $k$,
+\begin{equation}
+  \gamma_{\text{node}} = \exp\!\left(\frac{\sum_{i=1}^{n}\ln r_i + k \ln \gamma_d}{n + k}\right).
+  \label{eq:shrink}
+\end{equation}
+(iii) \emph{Hold-out validation}: accuracy is reported only on samples that the fit has never
+seen. Uncertainty of measured means is reported with bootstrap confidence
+intervals~\cite{efron}.
+
+\subsubsection{Networking and security background (individual: \STwo)}
+\label{sec:theory-sec}
+
+\paragraph*{Message framing over TCP.}
+TCP delivers a byte stream without message boundaries, so an application protocol must frame its
+messages. The usual design, adopted here, is a fixed-size header containing a magic number, the
+message type and the lengths of the variable parts, followed by the body. Because the lengths come
+from the peer, a robust receiver bounds them before allocating memory. A checksum over the body
+detects corruption that slips past the transport.
+
+\paragraph*{TLS and mutual authentication.}
+Transport Layer Security~\cite{tls13} provides confidentiality and integrity of a connection and
+authenticates the server by an X.509 certificate chain~\cite{x509} ending in a certificate authority
+(CA) that the client trusts. In \emph{mutual} TLS (mTLS) the server also requires a certificate
+from the client and verifies it against its own trust anchor. If both sides trust one private CA
+and nothing else, holding a certificate signed by that CA becomes the definition of membership in
+the cluster: a machine without one can neither read traffic nor open a connection. A new member
+obtains its certificate by \emph{enrolment}: it generates a key pair locally, sends a certificate
+signing request (CSR) containing only the public key, and receives the signed certificate; the
+private key never leaves the machine.
+
+
+\paragraph*{What the handshake establishes.} In a TLS~1.3 handshake the client sends its key share,
+the server answers with its own key share and its certificate chain together with a signature over
+the transcript made with the certificate's private key, and both derive the session keys. The
+client accepts if the chain ends in a trusted CA and the signature verifies. With mutual
+authentication the server additionally requests a certificate, and the client proves possession
+of its private key in the same way. Three consequences are used in the design: (i) possession of
+a certificate file without the private key is useless; (ii) a server configured to \emph{require}
+a client certificate rejects an unauthenticated peer during the handshake, before any application
+byte is read; and (iii) the handshake costs public-key operations and extra round trips, so
+connections should be reused rather than opened per message.
+
+\paragraph*{Zero-configuration discovery.} On a single broadcast domain, a datagram sent to the
+broadcast address is delivered to every host, so a node can announce itself without knowing any
+address in advance. Broadcast does not cross routers, which is both its limitation (remote workers
+need another mechanism) and a useful property (announcements stay on the local network). Because
+datagrams are unauthenticated, anything learned by discovery must be treated as a hint and
+confirmed over an authenticated channel before it is trusted.
+
+\paragraph*{Trust on first use and pinning.}
+If the enrolment request itself travels over an unauthenticated channel, an active attacker could
+answer in place of the real CA. The standard mitigation is to \emph{pin} the expected CA by the
+SHA-256 fingerprint of its certificate, communicated out of band (read from the host's screen), and
+to refuse any answer that does not match.
+
+\paragraph*{Authenticated encryption.}
+AES in Galois/Counter Mode~\cite{gcm} encrypts and authenticates a message under a key and a nonce.
+Its security collapses if a (key, nonce) pair is ever reused, so every message needs a fresh nonce;
+a random 96-bit nonce per message is the customary choice.
+
+\paragraph*{NAT traversal by connection reversal.}
+A machine behind network address translation can open outbound connections but cannot receive
+inbound ones. If the other party is reachable, the roles can be reversed: the hidden machine opens
+a long-lived outbound connection, and the reachable party sends its requests \emph{down} that
+connection as a stream of frames, with replies returning as separate outbound requests. This is
+how Orchest reaches a worker inside a Google Colab notebook.
+
+\subsection{Technologies}
+\label{sec:technologies}
+
+Table~\ref{tab:tech} lists the technologies used and the reason for each choice. The guiding
+principle was to depend only on components that run unchanged on Windows, macOS and Linux and on
+the three compute back-ends (CUDA, Apple Metal, CPU).
+
+\begin{table}[!htb]
+\centering
+\caption{Technologies used in Orchest Computing.}
+\label{tab:tech}
+\small
+\begin{tabular}{p{3.3cm}p{3.4cm}p{7.6cm}}
+\toprule
+\textbf{Technology} & \textbf{Role} & \textbf{Reason for the choice}\\
+\midrule
+Python $\ge$ 3.9 & implementation language & one code base for all operating systems; direct access to the ML ecosystem\\
+PyTorch~\cite{pytorch} ($\ge$ 2.6) & tensor computation & supports CUDA, Apple MPS and CPU behind one API; device-synchronisation and peak-memory counters needed for measurement\\
+Hugging Face Transformers~\cite{hftransformers} & model definitions, tokenisers, \code{DynamicCache} & native implementations of Qwen2 and Gemma~2, so no remote code is executed; cache object usable per layer range\\
+safetensors, huggingface\_hub & weight storage and download & shard index allows downloading and reading only the tensors of a layer range; no pickle execution\\
+FastAPI + Uvicorn~\cite{fastapi} & dashboard and control API & typed request models, streaming responses for tokens and for the reverse tunnel\\
+TCP sockets + \code{ssl} & default tensor transport & full control of framing, pooling and time-outs; mTLS from the standard library\\
+ZeroMQ (CurveZMQ)~\cite{zeromq}, gRPC~\cite{grpc} & alternative transports & comparison points for the transport layer; optional\\
+\code{cryptography} & X.509, ECDSA P-256, AES-GCM & maintained bindings to OpenSSL primitives\\
+psutil, NVML (\code{nvidia-ml-py}) & hardware profiling & portable CPU/RAM/battery metrics; GPU memory, utilisation and temperature\\
+pytest & automated testing & parametrised tests, fixtures for throw-away credentials\\
+GitHub Actions, PyInstaller, \code{uv} & build, release, installation & reproducible release archive, Windows executable and macOS application bundle; fast isolated environments\\
+Cloudflare Tunnel & optional public endpoint & lets a Colab or cloud worker reach a host behind NAT without router configuration\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph*{Models.}
+The model catalogue of the dashboard has nine entries from two open-weight families:
+Qwen2.5-Instruct (from 0.5B to 32B parameters) and Gemma~2 (9B and 27B). Their architecture parameters (layers, hidden size,
+intermediate size, attention heads and key/value heads) are read from the model configuration, with
+a built-in catalogue as a fallback for machines without Internet access. Table~\ref{tab:models}
+lists the three models used in the experiments of this report.
+
+\begin{table}[!htb]
+\centering
+\caption{Architecture of the models used in the experiments. Weight size is for half precision,
+decoder blocks only, computed from the analytic layer profile.}
+\label{tab:models}
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+\textbf{Model} & $L$ & $H$ & $I$ & $h$ & $h_{kv}$ & \textbf{KV bytes / token / layer}\\
+\midrule
+Qwen2.5-0.5B & 24 & 896 & 4864 & 14 & 2 & 512\\
+Qwen2.5-1.5B & 28 & 1536 & 8960 & 12 & 2 & 1024\\
+Qwen2.5-7B & 28 & 3584 & 18944 & 28 & 4 & 2048\\
+\bottomrule
+\end{tabular}
+\end{table}

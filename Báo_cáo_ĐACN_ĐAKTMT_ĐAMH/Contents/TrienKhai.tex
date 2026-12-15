@@ -1,0 +1,185 @@
+\section{Deployment}
+\label{sec:deployment}
+
+This section is individual work of \STwo. It describes how the system reaches a user's machine,
+how a swarm is brought up in the three supported network situations, and how releases are built
+and updated. The current version of the application is 1.0.3.
+
+\subsection{Installation}
+
+Three installation paths exist, so that neither a developer nor a non-technical worker owner is
+excluded.
+
+\begin{itemize}
+  \item \textbf{Script installer (macOS, Linux, cloud VMs).} A single shell command downloads
+        \code{install.sh}, which (1) installs the \code{uv} package manager if absent, (2) clones or
+        updates the repository into the chosen installation directory (\code{\~{}/.orchest} by
+        default; on macOS a folder picker is offered), (3) creates an isolated Python 3.12
+        environment and installs the dependencies, installing a CUDA build of PyTorch first when an
+        NVIDIA GPU is detected, (4) creates the launchers \code{orchest-host},
+        \code{orchest-worker} and \code{orchest-uninstall}, and (5) creates a desktop application
+        entry with an icon. \code{install.ps1} does the same on Windows.
+  \item \textbf{Native launchers.} Each release publishes a Windows executable (built with
+        PyInstaller) and a macOS application bundle. Double-clicking opens the dashboard if the
+        application is already running, starts it if it is installed, and otherwise runs the
+        installer first.
+  \item \textbf{From source.} \code{pip install -r requirements.txt} followed by
+        \code{python apps/orchest.py}; this is the path used for development and for the Colab
+        notebook.
+\end{itemize}
+
+\noindent An uninstaller stops running Orchest processes and removes the desktop entry, the
+launchers and the installation directory (including downloaded models).
+
+\subsection{Bringing Up a Swarm}
+
+\paragraph*{Same local network.} Start the application on every machine. Discovery is automatic
+(UC-01). Configure the same dashboard token on all machines, then join each worker to the host
+(UC-02) from the worker's dashboard or with
+\begin{lstlisting}[style=plain]
+python scripts/join_cluster.py --host-url http://<host-ip>:8000 --ca-fingerprint "<fingerprint shown by the host>"
+\end{lstlisting}
+The host shows its CA fingerprint in the dashboard and at start-up. Local firewalls must allow UDP
+59001 (discovery), TCP 5555 (tensors) and TCP 8000 (dashboard, enrolment and worker relays).
+
+\paragraph*{Cloud VM with a reachable address (direct mode).} Open TCP 5555 in the cloud firewall
+and start the worker with the host's URL and its own public address:
+\begin{lstlisting}[style=plain]
+python apps/worker_node.py --node-id gcp_worker --host-url https://<host-url> --token "$ORCHEST_DASHBOARD_TOKEN" --advertise-ip <vm-external-ip> --port 5555
+\end{lstlisting}
+The worker enrols automatically and the host connects to it with mutual TLS. The roles can be
+reversed (the VM as host, local machines as workers).
+
+\paragraph*{Worker behind NAT: Google Colab, WSL2, NAT-mode virtual machines.} The host exposes port
+8000 (one click on \emph{Start Public Tunnel} in the dashboard, or any HTTPS reverse proxy), and
+the worker is started with \code{--reverse-tunnel}. A notebook (\code{scripts/colab\_worker.ipynb})
+contains the three cells needed on Colab: clone and install, set the host URL and token, start the
+worker. A tunnelled worker needs no certificate, since its tensors travel inside the host's HTTPS
+endpoint under the token; it appears in the fleet with the link mode \emph{Reverse Tunnel} and
+conservative link defaults until pinged.
+
+\paragraph*{Several nodes on one machine.} For development, \code{scripts/simulate\_lan\_swarm.py}
+starts two workers on different ports and a host in one process and prints the resulting plan.
+
+
+\subsection{Deployment View and a Complete Session}
+
+Figure~\ref{fig:deploy} shows the deployment of a typical mixed swarm: a host and a worker on the
+same LAN, a cloud VM in direct mode and a notebook behind NAT in reverse-tunnel mode.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >={Stealth[length=1.8mm]},
+  mach/.style={draw, rounded corners=2pt, fill=gray!8, minimum width=36mm, minimum height=15mm, align=center},
+  net/.style={draw, dashed, rounded corners=4pt, inner sep=3mm}]
+\node[mach] (host) at (0,0) {\textbf{Host} (Windows, CUDA)\\ dashboard :8000, tensors :5555\\ cluster CA, planner, stage 0};
+\node[mach] (w1) at (0,-3.0) {\textbf{Worker} (macOS, MPS)\\ dashboard :8000, tensors :5555\\ node certificate};
+\node[net, fit=(host)(w1), label={[font=\scriptsize]above:Local network}] (lan) {};
+\node[mach] (vm) at (7.6,0.4) {\textbf{Cloud VM} (Linux, CUDA)\\ tensors :5555 open\\ node certificate};
+\node[mach] (colab) at (7.6,-3.2) {\textbf{Colab notebook} (behind NAT)\\ no inbound port\\ token only};
+\node[draw, rounded corners=2pt, fill=blue!6, minimum width=24mm, minimum height=8mm, align=center] (cf) at (4.0,-1.6) {public HTTPS\\ tunnel to :8000};
+\draw[<->] (host) -- node[left, align=right]{UDP beacons :59001\\ mTLS tensors :5555\\ HTTP enrol / relay :8000} (w1);
+\draw[->] (host.east) -- node[above, sloped]{mTLS tensors :5555} (vm.west);
+\draw[->] (vm.south west) -- node[below, sloped, pos=0.45]{register, heartbeat} (cf.north east);
+\draw[->] (colab.north west) -- node[below, sloped, pos=0.5]{stream + replies (HTTPS)} (cf.south east);
+\draw[->] (cf.west) -- (host.south east);
+\end{tikzpicture}
+\vspace{10pt}
+\caption{Deployment view of a mixed swarm.}
+\label{fig:deploy}
+\end{figure}
+
+\paragraph*{A complete two-machine session.} The following steps bring up the smallest useful swarm
+and are the procedure we use for demonstrations.
+
+\begin{enumerate}
+  \item \textbf{Install} Orchest on both machines (installer or launcher) and start it. Each
+        dashboard opens in the browser; on first start each machine creates its own credentials
+        and prints the fingerprint of its CA.
+  \item \textbf{Choose the host.} On that machine, open \emph{Manage Fleet}, set a cluster name
+        and a dashboard token of at least 16 characters. Set the same token on the worker.
+  \item \textbf{Check discovery.} The worker appears in the host's topology within a few seconds,
+        with its chip, free memory and tier.
+  \item \textbf{Join.} On the worker, switch to Worker mode and press \emph{Join cluster};
+        compare the fingerprint shown with the one on the host's screen.
+  \item \textbf{Plan.} On the host, select a model and press \emph{Apply Partition}. The pipeline
+        map shows the stages with predicted compute time, transfer time and memory. If the model
+        cannot fit, the message names the safety factor and the fleet; enable more nodes or choose
+        a smaller model.
+  \item \textbf{Start.} Press \emph{Start Swarm Inference}. The state shows
+        \emph{Initializing} while shards are downloaded and loaded (progress per worker), then
+        \emph{Running}.
+  \item \textbf{Chat} from either dashboard. Tokens stream to both.
+  \item \textbf{Stop} the engine to free accelerator memory; the benchmark resumes its periodic
+        runs while the engine is idle.
+\end{enumerate}
+
+\paragraph*{Troubleshooting.} Table~\ref{tab:trouble} lists the failure messages an operator is
+most likely to meet and their usual cause; each corresponds to a deliberate refusal of the
+system rather than to a crash.
+
+\begin{table}[!htb]
+\centering
+\caption{Common refusals and their causes.}
+\label{tab:trouble}
+\small
+\begin{tabular}{p{5.2cm}p{9.0cm}}
+\toprule
+\textbf{Symptom} & \textbf{Cause and remedy}\\
+\midrule
+Worker visible in the topology but its stage never becomes ready; TLS handshake rejected in the log & the worker has not joined the host's cluster: run the join step (UC-02)\\
+``Remote dashboard API access is disabled'' or ``Missing or invalid token'' (403) & no token configured on the called machine, or tokens differ: set the same token on both\\
+``Refusing to fall back to insecure transport'' & credential files missing or unreadable: restart to recreate them, or join again\\
+``Dynamic Slicing impossible \dots'' & no assignment satisfies the memory constraint: enable more nodes, close applications that use accelerator memory, reduce context or concurrency, or pick a smaller model\\
+``Ratio plan rejected'' & the chosen ratios overload a node: adjust the sliders or use the automatic planner\\
+``Request needs \dots but the deployed plan reserved \dots tokens'' & prompt plus requested tokens exceed the planned context: re-plan with a larger context or lower the token limit\\
+``Worker holds layers [a..b] but host requested [c..d]'' & the worker still holds an older slice: apply the partition again\\
+``Stage holds $n$ cached positions but host expects $m$'' & a worker restarted or evicted the session during a generation: send the prompt again\\
+Model refused by a worker & the model is not on the worker's allow-list: extend the list on that worker\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Configuration}
+
+Run-time behaviour is configured by environment variables, most of which can also be set from the
+dashboard and are persisted in a local \code{.env} file with secrets masked when displayed.
+Appendix~\ref{app:env} lists them. The ones an operator typically touches are the dashboard token,
+the Hugging Face token (for gated models), the model allow-list of a worker, and the planning
+configuration file of a host.
+
+\subsection{Release Pipeline and Updates}
+
+\paragraph*{Continuous release.} Pushing a version tag triggers a GitHub Actions workflow with four
+jobs: (1) build the over-the-air archive and its manifest \code{version.json} (version, download
+URL, SHA-256 of the archive, SHA-256 of the requirements file, notes); (2) build the Windows
+executable; (3) build the macOS application bundle; (4) publish all artefacts as a GitHub release.
+A tag containing a hyphen (for example \code{v1.0.4-test.1}) is published as a pre-release. The
+archive builder excludes everything that belongs to a user: models, credentials, fleet settings and
+tokens.
+
+\paragraph*{Over-the-air update.} The dashboard checks the manifest of the latest release (stable
+channel) or of the latest pre-release (test channel) and compares versions with semantic-version
+ordering in which a pre-release precedes its final version. Applying an update follows the flow of
+UC-08: download, checksum verification \emph{before} anything is modified, extraction that rejects
+paths escaping the destination and any link, overlay of the new files while skipping the
+preserved paths (\code{models/}, \code{certs/}, \code{cluster\_nodes\_config.json}, \code{.env}),
+dependency installation only when the requirements file changed, and an in-place restart of the
+process. Because host and workers exchange a binary protocol, the host's cluster view flags any
+worker whose application version differs from its own.
+
+\subsection{Operational Notes}
+
+\begin{itemize}
+  \item \textbf{Disk.} Each node stores only the shards of its layers, but shards accumulate across
+        plans and models; the model dialog shows what is installed and reclaims space.
+  \item \textbf{Memory headroom.} Planning uses the \emph{free} accelerator memory observed at
+        planning time. Applications started later compete for the same memory; the safety factor
+        $\alpha$ is the margin for that, and on Apple Silicon only 75\% of free unified memory is
+        offered to the planner.
+  \item \textbf{Starting over.} \code{scripts/generate\_certs.py --new} creates a new cluster CA
+        (the old files are archived); all workers must then join again. This is also the procedure
+        for removing a member.
+  \item \textbf{Local-only dashboard.} Setting the dashboard host to the loopback address keeps the
+        management interface off the network entirely, for a machine used alone.
+\end{itemize}

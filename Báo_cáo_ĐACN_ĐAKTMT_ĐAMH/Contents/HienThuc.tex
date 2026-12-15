@@ -1,0 +1,690 @@
+\section{Implementation}
+\label{sec:implementation}
+
+The system is implemented in about 16\,800 lines of Python (application, library and scripts),
+8\,200 lines of web client and 5\,400 lines of tests (Table~\ref{tab:modules}). This section first
+describes the two components that both halves depend on, and then the two individual parts.
+
+\subsection{Shared Foundations (common)}
+\label{sec:impl-profiling}
+
+
+\paragraph*{Repository layout.} Listing~\ref{lst:tree} shows the layout of the repository. The
+application lives in \code{OC/}; installers and the release workflow are at the top level.
+
+\begin{lstlisting}[style=plain, caption={Repository layout (abridged).}, label={lst:tree}]
+install.sh / install.ps1 / uninstall.*      installers
+.github/workflows/release.yml               release pipeline
+OC/
+  apps/            orchest.py (unified launcher), host_node.py, worker_node.py, cli.py
+    dashboard/     server.py, static/ (index.html, app.js, style.css)
+  orchest/
+    partitioner/   cost_matrix.py, dynamic_programming.py, cost_calibrator.py, baselines.py,
+                   ablation.py, eval_metrics.py, eval_scenarios.py, planning_config.py
+    profiler/      node_profiler.py, model_profiler.py, prefill_profiler.py,
+                   hardware_benchmark.py, network_profiler.py, profile_manager.py, correctness.py
+    executor/      host.py, worker.py, pipeline.py, swarm_generator.py, kv_cache.py,
+                   fault_tolerance.py, device_stats.py
+    network/       protocol.py, transport.py, discovery.py, pki.py, remote_tunnel.py,
+                   public_tunnel.py, dashboard_auth.py, env_store.py, micro_batcher.py
+    models/        auto_slicer.py, cache_cleaner.py, model_policy.py
+    evaluation/    hardware_bench.py
+    updater.py
+  scripts/         reproduce_evaluation.py, measure_hardware.py, predict_hardware_plans.py,
+                   simulate_load.py, profile_prefill.py, build_calibration_from_measurements.py,
+                   join_cluster.py, generate_certs.py, simulate_lan_swarm.py, build_release.py,
+                   colab_worker.ipynb, data/team_benchmark/ (plan and node templates)
+  data/            calibration_dataset_v1.json (frozen)
+  docs/            SECURITY_MODEL.md, CLOUD_AND_COLAB_SETUP.md, HARDWARE_BENCHMARK_RUNBOOK_VI.md
+  tests/           28 test modules, conftest.py
+\end{lstlisting}
+
+
+\paragraph*{Node profiler.} Every node describes itself with a \code{NodeMetrics} record: an
+identifier, address, operating system, CPU model and core counts, total and available RAM, battery
+state and a list of accelerators. For each accelerator the profiler records total and free memory,
+utilisation, temperature and an \emph{estimated speed} in TFLOP/s. Three back-ends are handled:
+
+\begin{itemize}
+  \item \textbf{NVIDIA CUDA}: memory, utilisation and temperature come from NVML; the nominal speed
+        is derived from the number of streaming multiprocessors reported by the driver.
+  \item \textbf{Apple Silicon (MPS)}: memory is unified, so 75\% of the available system memory is
+        reported as usable by the accelerator; the nominal speed is chosen by chip family (base,
+        Pro, Max, Ultra).
+  \item \textbf{CPU fallback}: system memory and a nominal speed proportional to the number of
+        logical cores.
+\end{itemize}
+
+\noindent Nominal speeds are deliberately only a starting point. When the node has run the local
+benchmark, the measured value stored in its local hardware profile replaces the nominal one, and
+the calibration factors of Section~\ref{sec:impl-calib} correct the remaining bias. By default the
+node identifier is a hash of the host name, so that beacons broadcast on a shared network do not
+reveal personal names.
+
+\paragraph*{Nominal speeds.} Table~\ref{tab:nominal} lists the nominal speed estimates of the node
+profiler. They are intentionally crude: their only purpose is to order devices sensibly before any
+measurement exists. As soon as the local benchmark has run, the measured throughput replaces
+them, and the calibration factors absorb the remaining systematic error.
+
+\begin{table}[!htb]
+\centering
+\caption{Nominal speed estimates used before a node has been benchmarked.}
+\label{tab:nominal}
+\small
+\begin{tabular}{p{3.6cm}p{6.6cm}p{3.6cm}}
+\toprule
+\textbf{Back-end} & \textbf{Estimate (TFLOP/s)} & \textbf{Memory offered to the planner}\\
+\midrule
+NVIDIA CUDA & proportional to the number of streaming multiprocessors of the GPU & free video memory (NVML)\\
+Apple Silicon (MPS) & by chip family: base 4.5, Pro 10, Max 25, Ultra 50 & 75\% of available unified memory\\
+CPU only & 0.1 per logical core & available system memory\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph*{Hardware benchmark.} The benchmark runs a transformer-like workload on each available
+back-end for a few seconds with warm-up passes, synchronising the device before reading the clock,
+and reports throughput in GFLOP/s with median, spread and a bootstrap confidence interval when
+repeated. It classifies the node into a tier (from C, below 1\,000 GFLOP/s, to S+, above 25\,000) for
+display, and an optional stress test over 30--120\,s detects thermal throttling as a decay of
+throughput across time windows. The dashboard triggers the benchmark at start-up and every five
+minutes while the engine is idle, never during inference.
+
+\paragraph*{Model profiler and the plan record.} The model profiler turns an architecture
+($L$, $H$, $I$, $h$, $h_{kv}$, bytes per element) into $L$ \code{LayerProfile} records with
+parameter count, weight size, FLOPs per token (Equation~\ref{eq:flops}) and output shape, without
+loading any weights. The planner's output is a list of \code{SliceAssignment} records
+(Listing~\ref{lst:slice}). These two small data classes and \code{NodeMetrics} are the whole
+interface between the two halves of the project.
+
+\begin{lstlisting}[style=py, caption={The plan record exchanged between the planning and the execution plane.}, label={lst:slice}]
+@dataclass
+class SliceAssignment:
+    node: NodeMetrics
+    layer_start: int
+    layer_end: int
+    layers_count: int
+    estimated_compute_ms: float
+    estimated_comm_ms: float
+    working_set_mb: float = 0.0
+\end{lstlisting}
+
+\subsection{Part A: Planning Plane (individual work of \SOne)}
+\label{sec:impl-partA}
+
+\subsubsection{Cost model}
+\label{sec:impl-cost}
+
+The cost model is the class \code{PartitionCostCalculator} (\code{partitioner/cost\_matrix.py}).
+It is stateless: every method is a function of layer profiles, node metrics and workload
+parameters, which makes it trivially testable and lets the ablation study replace single methods
+by subclassing.
+
+\paragraph*{Architecture extraction.} \code{extract\_model\_config} accepts a repository id, a
+configuration object or a dictionary and returns a \code{ModelArchitectureSpec}. It reads the
+number of key/value heads under any of the names used by the supported families and only falls
+back to the number of attention heads when none is present; mistaking a GQA model for a
+multi-head model would inflate the KV-cache estimate by the GQA ratio (7 for Qwen2.5-7B). When the
+configuration cannot be fetched, a built-in catalogue of twelve common configurations is used, so
+planning works on machines without Internet access.
+
+\paragraph*{Segment queries in constant time.} All solvers ask the same two questions about a
+segment $[a..b]$ on a node $v$: how long does it take, and does it fit. Answering them needs
+$\sum w_\ell$ and $\sum f_\ell$ over the segment. A single pass builds the prefix sums
+$\mathcal{W}$ and $\mathcal{F}$ with $\sum_{\ell=a}^{b} w_\ell = \mathcal{W}[b{+}1] -
+\mathcal{W}[a]$, and every entry point of the cost model accepts the two differences as optional
+arguments (\code{cached\_weights\_mb}, \code{cached\_linear\_flops}). All other terms of
+Equations~\eqref{eq:compute} and~\eqref{eq:memory} depend only on the \emph{length} of the segment
+and on the shape of its first layer. A query therefore touches a constant number of layer records
+regardless of the segment length. This matters for the complexity claims of
+Section~\ref{sec:solver-design}: an implementation that slices the layer list inside the query
+is silently $O(L)$ per query and $O(KL^3)$ overall. A dedicated test counts accesses to the layer
+list to keep this property from regressing (Section~\ref{sec:test-partA}).
+
+\paragraph*{One function for time and feasibility.} \code{compute\_time\_ms} first builds the
+\code{StageMemoryFootprint} of the segment, applies the clamped memory factor and the ceiling of
+Equation~\eqref{eq:feasible}, and returns $+\infty$ when the stage does not fit; otherwise it
+returns the prefill or decode time with the most specific compute factor available for the node.
+The footprint object keeps every term, the usable memory, the ceiling, the slack and a
+human-readable reason, which is what the dashboard shows when a plan is refused.
+Figure~\ref{fig:membreak} shows the footprint of three stages of Qwen2.5-7B for the two workload
+contexts used in the evaluation. Weights dominate, but at long context the KV cache and the
+transient activations add about 1.4\,GB to a 17-layer stage and bring it within 1\% of the
+ceiling of a 12\,GB card; the same seven layers that fit on a 6\,GB card do not fit on a 4\,GB card
+in either context.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\textwidth]{Images/fig_memory_breakdown.pdf}
+\vspace{6pt}
+\caption{Predicted stage memory for three stages of Qwen2.5-7B (half precision) on the synthetic
+nodes of the evaluation. \emph{short}: prompt 512, context 1024, one session; \emph{long}: prompt
+4096, context 8192, four sessions. Computed by the cost model.}
+\label{fig:membreak}
+\end{figure}
+
+\paragraph*{Communication.} \code{compute\_activation\_comm\_cost\_ms} returns the six terms of
+Equation~\eqref{eq:comm} separately, so that traces and the dashboard can show where transfer time
+goes. The payload is computed from the layer profile for the requested sequence length and batch
+size, never from a stored constant; the helper \code{\_activation\_seq\_len} is the single place
+that encodes ``the whole prompt during prefill, one token per decode step''.
+
+\subsubsection{Partition solvers}
+\label{sec:impl-solver}
+
+The solvers live in \code{DynamicPartitioner} (\code{partitioner/dynamic\_programming.py}).
+
+\paragraph*{Precomputation.} \code{\_precompute\_stage\_costs} fills the table $C$ as a flat array
+of doubles indexed by $v L^2 + aL + b$; for each $(v,a)$ it scans $b$ upward and stops at the first
+infeasible segment (monotonicity). \code{\_precompute\_link\_costs} fills $W$ indexed by
+$(pK + u)K + v$. Flat typed arrays instead of nested lists roughly halve the memory of the tables
+and keep the inner loop free of attribute look-ups.
+
+\paragraph*{Core.} \code{\_subset\_dp\_core} implements Algorithm~\ref{alg:subset} on three flat
+arrays of size $2^K K L$: the value and two parent arrays (previous node and previous last layer).
+It is a static method over $C$ and $W$ only, which is what allows the micro-batch solver to call it
+repeatedly with different caps and the tests to call it on random tables without any cost model.
+Listing~\ref{lst:core} shows the relaxation loop.
+
+\begin{lstlisting}[style=py, caption={Relaxation loop of the subset dynamic program (excerpt of \texttt{\_subset\_dp\_core}).}, label={lst:core}]
+for mask in range(1, 1 << K):                 # ascending masks = topological order
+    for v in range(K):
+        if not (mask >> v) & 1:
+            continue
+        vbase = ((mask * K) + v) * N
+        for i in range(N - 1):
+            cur = dp[vbase + i]
+            if cur == INF:
+                continue
+            wrow = (i * K + v) * K
+            for u in range(K):
+                if (mask >> u) & 1:           # each node at most once
+                    continue
+                link = W[wrow + u]
+                if link > stage_cap:
+                    continue
+                ubase = (((mask | (1 << u)) * K) + u) * N
+                crow = u * N * N + (i + 1) * N
+                for j in range(i + 1, N):
+                    cost = C[crow + j]
+                    if cost == INF:
+                        break                 # monotone: no longer segment fits
+                    stage = link + cost
+                    if stage > stage_cap:
+                        break
+                    cand = cur + stage if use_sum else max(cur, stage)
+                    if cand < dp[ubase + j]:
+                        dp[ubase + j] = cand
+                        parent_v[ubase + j] = v
+                        parent_i[ubase + j] = i
+\end{lstlisting}
+
+\paragraph*{Micro-batch solver.} \code{solve\_microbatch\_from\_costs} implements the threshold
+enumeration of Section~\ref{sec:solver-design}: it runs the core once for the sum and once for the
+bottleneck, collects the achievable stage times from $C$ and $W$, sorts those not below the
+bottleneck optimum, and runs the capped core for each candidate until the pruning bound stops the
+scan. It returns, besides the plan, the number of core runs and whether the winner was the sum
+optimum, the bottleneck optimum or a genuinely intermediate plan. Table~\ref{tab:microbatch} shows
+its behaviour on one scenario: as $G$ grows the planner moves from the two-stage plan with the
+smallest sum to plans with more, shorter stages, accepting a larger sum for a smaller bottleneck.
+At $G = 8$ the optimum is neither of the two classical optima.
+
+\begin{table}[!htb]
+\centering
+\caption{Plans chosen for the micro-batch objective on the scenario Qwen2.5-7B, LAN, short context
+(model-based). The sum optimum is the row $G=1$; the bottleneck optimum is the row $G=32$.}
+\label{tab:microbatch}
+\small
+\begin{tabular}{rp{7.4cm}rrr}
+\toprule
+$G$ & \textbf{Plan (node[layers])} & $\sum t_s$ (ms) & $\max t_s$ (ms) & $T_G$ (ms)\\
+\midrule
+1 & rtx3060[0..19], rtx2060[20..27] & 492.9 & 254.6 & 492.9\\
+2 & same & 492.9 & 254.6 & 747.5\\
+4 & same & 492.9 & 254.6 & 1\,256.6\\
+8 & rtx3060[0..16], m2[17..20], rtx2060[21..27] & 647.3 & 218.2 & 2\,174.8\\
+32 & rtx3060[0..15], rtx2060[16..21], m2[22..24], gtx1650[25..27] & 763.2 & 203.7 & 7\,076.8\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph*{Other entry points.} \code{partition} is the fixed-order program kept as a baseline
+and as the fall-back for fleets above the subset limit. \code{partition\_by\_ratio} converts
+operator ratios into layer counts (every node receives at least one layer, rounding errors are
+absorbed by the largest share). \code{measured\_oracle\_search} and
+\code{permutation\_oracle\_search} are the exhaustive references. \code{identify\_weak\_nodes}
+flags nodes that cannot hold a single layer, whose speed is below 15\% of the fastest node, or
+whose accelerator is at 82\,$^\circ$C or more, for display in the dashboard.
+
+\subsubsection{Calibration}
+\label{sec:impl-calib}
+
+\paragraph*{Data.} Calibration samples are produced by the prefill profiler, which builds one
+realistic decoder layer of a given architecture (RMS normalisation, grouped-query attention,
+SwiGLU feed-forward) on the local accelerator and measures, for prompt lengths
+$S \in \{128, 512, 1024\}$: the median compute time over five runs after two warm-up runs with
+device synchronisation; peak allocated memory; and each staging term separately (device-to-host
+copy, host-to-device copy, synchronisation, checksum of the serialised bytes for encode and
+decode). The measurements of two architectures on a CUDA device form the frozen dataset
+\code{data/calibration\_dataset\_v1.json}: six samples in total. A second source of samples is
+the execution plane itself: the per-stage timings recorded during a latency experiment on a real
+cluster are converted into samples tagged with node id, device type, layer range and prompt
+length.
+
+\paragraph*{Split and quarantine.} Samples with prompt lengths 128 and 512 form the calibration
+set; longer prompts form the held-out set, so evaluation tests extrapolation to an unseen prompt
+length. The held-out set is tagged (\code{dataset\_role}, \code{is\_held\_out},
+\code{do\_not\_calibrate}), and \code{CostModelCalibrator.fit} raises an error when it is given a
+dataset or a sample carrying any of these tags. The tags were originally only descriptive; making
+the fitting code refuse them turns a convention into a guarantee, and the evaluation script
+checks at every run that the refusal still happens.
+
+\paragraph*{Fit.} For each calibration sample the ratio $r = t_{\text{measured}} /
+t_{\text{predicted}}$ is computed with the uncalibrated model. The fit produces: the global
+factor (median of all ratios); one factor per model and per device type (medians); one factor per
+node by the shrinkage rule of Equation~\eqref{eq:shrink} with prior weight $k = 2$; the memory
+factor (median ratio of measured peak memory to predicted footprint); and, per device type and
+staging term, a least-squares line with both coefficients constrained to be non-negative. At
+prediction time the most specific compute factor wins: node, then device type, then global.
+
+
+Listing~\ref{lst:fit} shows the two pieces of the fitting code that carry the guarantees discussed
+above: the refusal of held-out data and the shrinkage of node factors.
+
+\begin{lstlisting}[style=py, caption={Quarantine check and node-factor shrinkage in the calibrator (excerpts of \texttt{cost\_calibrator.py}).}, label={lst:fit}]
+# inside CostModelCalibrator.fit(): refuse held-out data before reading any sample
+if (data.get("do_not_calibrate") is True or data.get("is_held_out") is True
+        or data.get("dataset_role") == "held_out_evaluation"):
+    raise ValueError("Data leakage prevented: cannot fit calibration parameters "
+                     "on held-out evaluation dataset ...")
+
+def _geo_shrink(node_ratios, prior, k):
+    # exp((n * mean(log r) + k * log prior) / (n + k)): partial pooling toward the prior
+    n = len(node_ratios)
+    logs = [math.log(max(r, 1e-9)) for r in node_ratios]
+    return math.exp((sum(logs) + k * math.log(max(prior, 1e-9))) / (n + k))
+
+node_scalings = {
+    n: round(_geo_shrink(v, device_scalings.get(node_device[n], gamma_compute),
+                         NODE_SHRINKAGE_PRIOR), 4)
+    for n, v in by_node.items() if v
+}
+\end{lstlisting}
+
+\paragraph*{Result on the frozen dataset.} Table~\ref{tab:calib} lists the fitted values. The
+compute factor below one means the nominal speed assumed for the reference device was pessimistic.
+The fitted memory factor of 0.151 illustrates why the clamp of Equation~\eqref{eq:feasible} is
+needed: the samples measure one layer in isolation, whose allocated memory is far below a
+footprint that includes 300\,MB of framework runtime, so the ratio says nothing about a loaded
+multi-gigabyte stage. Used as fitted, it would have multiplied every predicted footprint by 0.15
+and declared almost any plan feasible. The fitted staging slopes sum to 1.35\,ms/MB, about 2.7
+times the uncalibrated default, and show that on this device serialisation and checksumming
+(encode and decode) cost more than the device copies.
+
+\begin{table}[!htb]
+\centering
+\caption{Calibration parameters fitted on the four calibration samples of the frozen dataset
+(device type CUDA).}
+\label{tab:calib}
+\small
+\begin{tabular}{p{6.4cm}rp{6.4cm}}
+\toprule
+\textbf{Parameter} & \textbf{Value} & \textbf{Remark}\\
+\midrule
+Compute factor, global and CUDA & 0.688 & median of 4 ratios; in-sample $R^2 = 0.79$\\
+Compute factor, Qwen2.5-0.5B / 1.5B & 0.688 / 0.556 & per-model medians\\
+Memory factor (fitted) & 0.151 & clamped to 1.0 when applied\\
+Staging: synchronisation & $0.005 + 0.002\,\Pi$ ms & $\Pi$ = payload in MB\\
+Staging: device-to-host copy & $0.020 + 0.241\,\Pi$ ms & \\
+Staging: encode & $0.485\,\Pi$ ms & \\
+Staging: decode & $0.481\,\Pi$ ms & \\
+Staging: host-to-device copy & $0.030 + 0.141\,\Pi$ ms & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Baselines, oracle and ablation}
+\label{sec:impl-baselines}
+
+\code{PartitionBaselines} (\code{partitioner/baselines.py}) is at the same time the shared
+evaluator (\code{evaluate\_plan}) and the collection of comparison methods of
+Table~\ref{tab:baselines-def}. A subtle point is the treatment of ratio heuristics that violate
+memory. Reporting them only as ``infeasible'' would be correct but uninformative, and repairing
+them with the optimal planner would not be a baseline any more. The \emph{feasible} variants
+therefore use a small dynamic program of their own that, among all memory-feasible contiguous
+plans in the given order, returns the one whose per-node layer counts are closest (in $L_1$
+distance) to the heuristic's targets; latency plays no role in the choice. With targets
+$g_i = L\,r_i / \sum_j r_j$ for ratios $r_i$, and $F_i[p]$ the smallest deviation when the first
+$i$ nodes cover the first $p$ layers,
+\begin{equation}
+  F_0[0] = 0, \qquad
+  F_{i+1}[q] = \min\Bigl( F_i[q] + g_i ,\; \min_{p < q,\ [p..q-1] \text{ fits on node } i} F_i[p] + \bigl|(q-p) - g_i\bigr| \Bigr),
+\end{equation}
+where the first alternative leaves node $i$ empty. The largest segment that fits on a node from a
+given start is found once per (node, start) pair using the monotonicity of the footprint, so the
+repair runs in $O(KL^2)$.
+
+\begin{table}[!htb]
+\centering
+\caption{Methods in the comparison suite. All are scored by the same evaluator.}
+\label{tab:baselines-def}
+\small
+\begin{tabular}{p{4.3cm}p{9.9cm}}
+\toprule
+\textbf{Method} & \textbf{Definition}\\
+\midrule
+Equal layers & $L/K$ layers per node in discovery order\\
+Memory-proportional & layers in proportion to available accelerator memory\\
+Compute-aware & layers in proportion to estimated speed\\
+(each of the three) feasible & closest memory-feasible plan to the heuristic's layer counts\\
+Best single node & whole model on the fastest node that can hold it\\
+Fixed order & contiguous DP in discovery order\\
+Best fixed order & fixed-order DP repeated over all $K!$ orders, best plan kept\\
+Orchest subset DP & Algorithm~\ref{alg:subset} with the evaluator's objective\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The \emph{ablation} module answers a different question: how much worse is the plan chosen when
+one component of the cost model is removed during planning, judged by the full model? Each variant
+plans with a modified calculator (communication without staging terms; no calibration; memory
+without the KV-cache term) or a restricted solver (fixed order), and the resulting plan is scored
+by the full reference evaluator. A plan that the variant believed feasible but the full model
+rejects is counted as \emph{false-feasible}.
+
+\subsubsection{Integration in the host}
+\label{sec:impl-planner}
+
+A recurring finding of the reviews was that the planner evaluated in experiments and the planner
+actually deployed by the application had drifted apart: the application called the fixed-order
+program with default arguments (one-token prompt, no KV context, no calibration). The integration
+was therefore rebuilt around one explicit object, \code{PlanningConfig}: prompt length (512),
+tokens to generate (1024), reserved context (their sum unless given), batch size, concurrency,
+phase, objective, number of micro-batches, $\alpha$ (0.90), the subset limit (12) and the
+calibration dataset. It can be loaded from a JSON file and overridden per request from the
+dashboard. At start-up the host fits the calibration on the calibration split of the configured
+dataset. \code{plan\_model\_slicing} then runs the subset program for the mode \emph{auto}, the
+fixed-order program for \emph{fixed\_order}, or the ratio conversion for \emph{ratio} (refused if
+the shared evaluator finds a memory violation), re-scores the plan and stores its provenance. The
+generator later refuses a request whose prompt and token budget exceed the reserved context
+(FR-17), which closes the loop between what was planned and what is executed.
+
+\subsection{Part B: Execution Plane (individual work of \STwo)}
+\label{sec:impl-partB}
+
+\subsubsection{Model slicing, pipeline execution and KV cache}
+\label{sec:impl-exec}
+
+\paragraph*{Slice module.} \code{ModelSliceModule} (\code{models/auto\_slicer.py}) wraps the decoder
+blocks $[a..b]$ of a Hugging Face causal language model as one module. The first stage also owns
+the embedding table and accepts token ids; the last stage owns the final normalisation and the
+language-model head and returns logits. \code{AutoModelSlicer} locates blocks, embeddings, norm
+and head under the attribute names used by the common architecture families. Two details were
+necessary for exact equivalence with the unsliced model:
+
+\begin{itemize}
+  \item The stage builds its own \emph{explicit} additive causal mask of shape
+        $[B, 1, q, p + q]$ for $q$ new positions after $p$ cached ones, and its own position ids
+        $p..p{+}q{-}1$ and rotary embeddings. Relying on the implicit masking of the attention
+        kernel gave different results between kernels and between cached and uncached execution.
+  \item The call signature of a block is decided before the call. An earlier version tried the
+        rich signature and retried a plain call on a type error; with a cache this could append
+        the same positions twice.
+\end{itemize}
+
+\paragraph*{Selective shard loading.} Large models are published as several weight files with an
+index that maps every tensor name to its file. \code{load\_selective\_slice} downloads the index,
+selects the tensors whose names contain a layer number in $[a..b]$ (plus the embedding for the
+first stage and norm and head for the last), downloads only the files containing them, instantiates
+the architecture from its configuration and loads the selected tensors non-strictly (Listing~\ref{lst:shards}). A worker
+assigned eight of 28 layers of a 7B model thus downloads one or two shards instead of the whole
+repository. Single-file models are loaded whole and sliced in memory. Loading runs in a background
+thread; a monitor thread reports downloaded bytes, a smoothed speed and an estimated time to
+completion, which the host shows per worker.
+
+
+\begin{lstlisting}[style=py, caption={Selection of the tensors and shards a stage needs (excerpt of \texttt{load\_selective\_slice}).}, label={lst:shards}]
+def is_param_needed(key: str) -> bool:
+    for idx in range(start_idx, end_idx + 1):
+        if f".{idx}." in key or f"layers.{idx}." in key or f"h.{idx}." in key:
+            return True
+    if start_idx == 0 and ("embed_tokens" in key or "wte" in key):
+        return True                      # first stage owns the embedding table
+    if end_idx == total_layers - 1 and ("norm" in key or "ln_f" in key or "lm_head" in key):
+        return True                      # last stage owns the final norm and the head
+    return False
+
+needed_shards = {shard for name, shard in weight_map.items() if is_param_needed(name)}
+for shard in needed_shards:              # download only these files
+    downloaded_files.append(hf_hub_download(repo_id=model_name, filename=shard,
+                                            cache_dir=models_cache_dir))
+\end{lstlisting}
+
+\paragraph*{Session store and stage execution.} \code{KVCacheSessionStore} is a thread-safe,
+least-recently-used map from session id to a cache object of the Transformers library; a worker
+keeps up to eight sessions, the host up to 32 keys for stages it executes in-process (one key per
+session and stage). \code{run\_stage\_with\_cache} applies the three consistency rules of
+Section~\ref{sec:runtime-design} and raises \code{KVCacheMismatchError} on a violation (Listing~\ref{lst:kv}). The length of a stage's cache is read from the cache entry of the first layer of the slice, since each stage only ever fills the entries of its own layers.
+
+
+\begin{lstlisting}[style=py, caption={Consistency rules of the distributed KV cache (\texttt{executor/kv\_cache.py}).}, label={lst:kv}]
+def run_stage_with_cache(stage_module, x, store, session_id, past_len, reset_cache=False):
+    if reset_cache and past_len != 0:
+        raise KVCacheMismatchError(f"Session '{session_id}': reset_cache requires past_len=0")
+    if not reset_cache and session_id not in store:
+        raise KVCacheMismatchError(f"Session '{session_id}': no KV cache on this stage "
+                                   "(expired, evicted or never prefilled).")
+    cache = store.get(session_id, reset=reset_cache)
+    cached = stage_module.cached_seq_length(cache)
+    if cached != past_len:
+        raise KVCacheMismatchError(f"Session '{session_id}': stage holds {cached} cached "
+                                   f"positions but host expects {past_len}.")
+    with torch.no_grad():
+        return stage_module(x, past_key_values=cache)
+\end{lstlisting}
+
+\paragraph*{Pipeline executor.} \code{SwarmPipelineExecutor.forward\_pipeline} walks the stages of
+a plan. A stage whose module was initialised in-process is called directly (moving the tensor to
+its device if needed); any other stage is reached through the transport with a
+\code{FORWARD\_TENSOR} request. For every stage the executor records a trace entry: input shape and
+bytes, location, device, wall time, the stage's own compute time and, for remote stages, the
+transfer overhead (wall time minus remote compute time) and the peak accelerator memory reported by
+the stage. Timings are taken after synchronising the device, since on a GPU a forward call returns
+before the work is done. A failure raises an error naming the stage, the layer range, the node and
+the worker's message. \code{wait\_until\_ready} polls the remote stages until each reports the
+expected layer range and fails fast on a reported load error.
+
+\paragraph*{Generator.} \code{SwarmAutoregressiveGenerator.generate\_stream} implements the loop of
+UC-05 as a Python generator that yields text fragments. It applies the chat template, checks the
+planned context, creates a session id, and then alternates \code{forward\_pipeline} and sampling;
+text is produced by decoding the whole sequence and emitting the new suffix, which is robust to
+tokens that only form a character together. The session is released on every stage in a
+\code{finally} block, including when the consumer stops reading. The generator drops its executor
+when the host has re-planned, because the executor holds references to the old plan and the old
+in-process weights. Demo output exists only behind an explicit flag and is labelled as simulated
+in the first line it emits; in normal mode any failure raises instead of falling back to a canned
+answer.
+
+\paragraph*{Worker and fault monitor.} \code{WorkerNode} implements the life cycle of
+Section~\ref{sec:runtime-design}, the acceptance workflow of UC-04 with a history of the last 100
+events, and the uplink to a remote host. \code{FaultToleranceMonitor} records the time of the last
+heartbeat of every node and reports those silent for longer than a time-out (15\,s on the host); a
+callback removes them from the active topology.
+
+\subsubsection{Transport, discovery and membership}
+\label{sec:impl-net}
+
+\paragraph*{Packet codec.} \code{TensorPacket.pack} and \code{unpack} implement the format of
+Figure~\ref{fig:packet}. Tensors are serialised with the framework's own format and read back in
+weights-only mode, which preserves data type and shape exactly and executes no code from the
+network. On reception the checksum is verified, and a tensor containing NaN or infinite values is
+rejected, so that a numerical failure in one stage is reported where it occurs instead of
+propagating as garbage logits. When an application-level key is configured, the tensor bytes are
+additionally encrypted with AES-GCM under a fresh random 96-bit nonce per packet, sent in front of
+the ciphertext (an earlier fixed nonce was found in review and replaced).
+
+
+\begin{lstlisting}[style=py, caption={Framing of a tensor packet (excerpt of \texttt{TensorPacket.pack}).}, label={lst:pack}]
+header_bytes = json.dumps({"msg_type": msg_type.value, "meta": meta}).encode("utf-8")
+tensor_bytes = serialize_tensor(tensor) if tensor is not None else b""
+if secret_key and HAS_CRYPTO and tensor_bytes:
+    nonce = os.urandom(cls.NONCE_SIZE)                # fresh 96-bit nonce per packet
+    tensor_bytes = nonce + AESGCM(secret_key).encrypt(nonce, tensor_bytes, None)
+body_bytes = header_bytes + tensor_bytes
+body_crc32 = zlib.crc32(body_bytes) & 0xffffffff
+packet_header = struct.pack("!4sHIII", b"ORCH", msg_type_code,
+                            len(header_bytes), len(tensor_bytes), body_crc32)
+return packet_header + body_bytes
+\end{lstlisting}
+
+\paragraph*{Raw TCP transport with mutual TLS.} This is the default transport. The server accepts
+connections in one thread and handles each connection in its own thread, in which the TLS
+handshake also runs, so a slow or hostile client cannot block the accept loop. For each exchange
+it reads the 18-byte header, rejects a wrong magic, rejects a metadata length above 4\,MiB or a
+tensor length above a configurable limit (2\,GiB by default) \emph{before} allocating, reads the
+body directly into one preallocated buffer, dispatches to the worker's handler and writes the
+framed response. A handler error becomes an \code{ERROR} acknowledgement and the connection stays
+usable. An idle connection is closed after 300\,s. The client side is a connection pool keyed by
+address and port with an idle lifetime of 240\,s, just below the server's (Listing~\ref{lst:request}), implementing the retry
+rules of Section~\ref{sec:runtime-design}. The TLS context is built before any network activity so
+that missing credentials fail immediately.
+
+
+\begin{lstlisting}[style=py, caption={One request on a pooled connection: a stale connection is replaced once, a time-out is never retried (excerpt of \texttt{transport.\_request}).}, label={lst:request}]
+for attempt in (0, 1):
+    sock, reused = _POOL.acquire(target_ip, target_port, timeout)
+    got_response_bytes = False
+    try:
+        sock.settimeout(timeout)
+        sock.sendall(packet_bytes)
+        header = _recv_exact(sock, TensorPacket.HEADER_SIZE)
+        got_response_bytes = len(header) > 0
+        ...                                            # read the body, check completeness
+    except socket.timeout:
+        _close_quietly(sock)
+        raise                                          # the peer may still be working
+    except (OSError, ConnectionError, ssl.SSLError):
+        _close_quietly(sock)
+        if reused and attempt == 0 and not got_response_bytes:
+            continue                                   # stale pooled connection: retry once
+        raise
+    _POOL.release(target_ip, target_port, sock)
+    return header + body
+\end{lstlisting}
+
+\paragraph*{Alternative transports.} A ZeroMQ transport with CurveZMQ and a gRPC transport with
+mutual TLS implement the same server and client interface and are selected by a parameter; the host
+announces its transport in its beacon and workers re-bind accordingly. They carry the same
+packets and exist as comparison points; the request/response path with a returned tensor used
+during inference is implemented on the raw TCP transport and the tunnel.
+
+\paragraph*{Discovery.} \code{UDPDiscoveryService} sends a JSON beacon every two seconds to the
+limited broadcast address, to the directed broadcast address of the node's /24 network and to the
+loopback address (for several nodes on one machine), and listens on the same port. Host beacons
+are distinguished by a type field and carry the host's address, cluster name, dashboard port and
+transport.
+
+\paragraph*{Public-key infrastructure.} \code{network/pki.py} implements the design of
+Section~\ref{sec:security-design} with the \code{cryptography} library: creation of the CA and node
+certificates (ECDSA P-256, SHA-256, with the key identifiers required by strict X.509 validation
+in recent Python versions), the status report shown in the dashboard (no secrets), signing of
+enrolment requests on the host, and verification and atomic installation on the worker. One
+start-up check deserves mention: an early version of the repository contained a shared CA and its
+private key for convenience. The fingerprint of that CA is now hard-coded as \emph{compromised}; a
+machine that still trusts it archives the files and creates a private CA at its next start, and a
+worker refuses to join a host that still uses it.
+
+\paragraph*{Reverse tunnel and remote workers.} On the host, \code{ReverseTunnelRegistry} keeps one
+session per tunnelled worker with an outbound queue and a table of pending replies; the dashboard
+exposes the stream endpoint (a streaming HTTP response fed from the queue, with a keep-alive frame
+every 10\,s so that intermediate proxies do not close it) and the reply endpoint. On the worker,
+\code{ReverseTunnelClient} reads frames from the stream, executes each packet with the same
+handler as the TCP server on a small thread pool, and posts the reply. A remote worker also runs
+an uplink loop that registers and then sends a heartbeat with fresh metrics every 3\,s, and
+unregisters on shutdown. \code{PublicTunnelManager} optionally starts a Cloudflare quick tunnel as
+a child process and parses its public URL, so that a host behind a home router can be reached by a
+Colab worker with one click.
+
+\subsubsection{Dashboard, access control and operations}
+\label{sec:impl-dashboard}
+
+\paragraph*{Server.} The dashboard server (\code{apps/dashboard/server.py}) is a FastAPI application
+with 45 routes (Appendix~\ref{app:api}) grouped as: cluster and fleet, remote workers and tunnel,
+credentials, worker control, partition and generation, shared chat, benchmark, engine, models and
+system. Token streams use server-sent events. The engine is a small state machine
+(\emph{stand-by}, \emph{initializing}, \emph{running}): starting it plans if necessary, deploys if
+the current plan is not the deployed one, builds the executor and waits until all stages are
+ready. Because loading can take minutes, start and stop can interleave; a generation counter
+ensures that only the most recent request may publish its result, and that a stop pressed during
+loading wins and frees memory.
+
+\paragraph*{Access control.} A middleware inspects every request (Listing~\ref{lst:auth}). Requests
+for static files pass. Requests to the API pass without a token only if they come from the loopback
+address \emph{and} carry none of the headers that a reverse proxy adds; the second condition
+exists because the public tunnel connects to the dashboard from the local machine, so without it
+every Internet request arriving through the tunnel would look local. All other API requests need
+the shared token, which must be at least 16 characters long and is compared in constant time;
+with no token configured, remote access is refused.
+
+\begin{lstlisting}[style=py, caption={Access-control decision for a dashboard request (\texttt{network/dashboard\_auth.py}).}, label={lst:auth}]
+def check_request(client_host, path, presented_token, via_proxy=False):
+    """Returns None when the request may proceed, else the reason it is refused."""
+    if not path.startswith("/api/"):
+        return None
+    if is_loopback(client_host) and not via_proxy:
+        return None
+    token = configured_token()
+    if token is None:
+        return "Remote dashboard API access is disabled. Set ORCHEST_DASHBOARD_TOKEN ..."
+    if len(token) < MIN_TOKEN_LEN:
+        return "ORCHEST_DASHBOARD_TOKEN is too short ...; remote API access refused."
+    if not presented_token or not hmac.compare_digest(presented_token.encode(), token.encode()):
+        return "Missing or invalid X-Orchest-Token header."
+    return None
+\end{lstlisting}
+
+\paragraph*{Worker dashboards and shared chat.} A worker's dashboard is the same application in
+Worker mode. Requests that only the host can serve (chat, generation, stop) are relayed to the
+host's dashboard with the token and streamed back, and the conversation log is authoritative on
+the host, so every participant sees the same conversation.
+
+\paragraph*{Web client.} The client is a single page without a build step (HTML, CSS and
+JavaScript served as static files). It has three modes: \emph{Host} (chat, live pipeline map,
+model and strategy controls with the automatic planner or ratio sliders that always sum to 100\%,
+topology, benchmark), \emph{Worker} (chat, connection and invitation panel, local hardware,
+connection history, benchmark) and \emph{Manage Fleet} (tokens, cluster name, external providers,
+node table, remote connection dialog). Figures~\ref{fig:ui-host} and~\ref{fig:ui-fleet} show the Host view and the fleet table. Cards can be collapsed and reordered. Optional external
+providers (an API key per provider) let the same chat window relay a prompt to a hosted model for
+side-by-side comparison; no partition is involved in that case.
+
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.93\textwidth]{Images/ui_host_plan.jpg}
+\vspace{8pt}
+\caption{Dashboard in Host mode after planning Qwen2.5-7B: engine bar, shared chat, pipeline map
+with per-stage predictions, model and strategy controls, topology and layer allocation. Screenshot
+of a development instance in which three nodes run on one CPU-only machine, hence the very large
+predicted times.}
+\label{fig:ui-host}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.93\textwidth]{Images/ui_fleet.jpg}
+\vspace{8pt}
+\caption{Fleet management: alias, participation switch, link mode, version, hardware and
+measured round-trip time per node (same development instance).}
+\label{fig:ui-fleet}
+\end{figure}
+
+\paragraph*{Model store.} \code{models/cache\_cleaner.py} directs all downloads to the application's
+own model folder, lists installed models by parsing the cache layout and the model configuration
+(repository id, layers, architecture, data type, revision, time, size, state), deletes a model
+after checking that the resolved path lies strictly inside a model root by comparing whole path
+components (a sibling directory sharing a prefix is not ``inside''), and cleans incomplete files,
+stale locks and aborted downloads at start-up, at exit and on request.
+
+\paragraph*{Measurement harness.} \code{evaluation/hardware\_bench.py} and the script
+\code{measure\_hardware.py} implement requirement FR-23; the protocol is described with the
+evaluation in Section~\ref{sec:hw-protocol}.

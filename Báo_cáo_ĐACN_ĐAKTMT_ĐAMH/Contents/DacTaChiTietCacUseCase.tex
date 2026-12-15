@@ -1,0 +1,252 @@
+\section{Detailed Use Case Specifications}
+\label{sec:usecases}
+
+This section is common work of the group. Figure~\ref{fig:usecase} gives the use-case overview;
+the following subsections specify the nine most important use cases (UC-09, an experimenter's use case, is not drawn in the overview). Each subsection first tells
+the use case as a short scenario and then gives the detailed specification. Orchest has no user
+accounts: the equivalent of ``logging in'' is \emph{joining a cluster}
+(Section~\ref{sec:uc-join}), after which a machine is a member until its certificate expires or
+the cluster is re-created.
+
+\newcommand{\ucspec}[8]{%
+\begin{center}\small
+\begin{tabular}{|p{2.9cm}|p{11.2cm}|}
+\hline
+\textbf{Use case} & #1\\\hline
+\textbf{Actors} & #2\\\hline
+\textbf{Preconditions} & #3\\\hline
+\textbf{Trigger} & #4\\\hline
+\textbf{Main flow} & #5\\\hline
+\textbf{Alternative and exception flows} & #6\\\hline
+\textbf{Postconditions} & #7\\\hline
+\textbf{Requirements} & #8\\\hline
+\end{tabular}
+\end{center}}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+  uc/.style={draw, ellipse, minimum width=37mm, minimum height=7.5mm, inner sep=1pt, fill=blue!5, align=center},
+  actor/.style={draw, rounded corners=2pt, minimum width=22mm, minimum height=9mm, fill=gray!12, align=center, font=\footnotesize}]
+\node[uc] (u1) at (0,4.2) {UC-01 Start node and\\ discover the swarm};
+\node[uc] (u2) at (0,3.0) {UC-02 Join a cluster};
+\node[uc] (u3) at (0,1.8) {UC-03 Plan and deploy\\ a partition};
+\node[uc] (u4) at (0,0.6) {UC-04 Accept or reject\\ a slice request};
+\node[uc] (u5) at (0,-0.6) {UC-05 Chat with\\ distributed inference};
+\node[uc] (u6) at (0,-1.8) {UC-06 Manage the fleet};
+\node[uc] (u7) at (0,-3.0) {UC-07 Connect a\\ remote / NAT worker};
+\node[uc] (u8) at (0,-4.2) {UC-08 Manage models,\\ benchmark, update};
+\node[draw, dashed, fit=(u1)(u8), inner sep=4mm, label={[font=\footnotesize]above:Orchest Computing}] (sys) {};
+\node[actor] (host) at (-5.6,1.6) {Host\\ operator};
+\node[actor] (chat) at (-5.6,-2.4) {Chat user};
+\node[actor] (work) at (5.6,1.0) {Worker\\ owner};
+\node[actor] (colab) at (5.6,-3.0) {Remote worker\\ (cloud VM, Colab)};
+\foreach \u in {u1,u2,u3,u5,u6,u7,u8} \draw (host.east) -- (\u.west);
+\draw (chat.east) -- (u5.west);
+\foreach \u in {u1,u2,u4,u5,u8} \draw (work.west) -- (\u.east);
+\draw (colab.west) -- (u7.east);
+\end{tikzpicture}
+\vspace{10pt}
+\caption{Use-case overview.}
+\label{fig:usecase}
+\end{figure}
+
+\subsection{UC-01: Start a Node and Discover the Swarm}
+\subsubsection{Scenario}
+An installs Orchest on her desktop PC and double-clicks the application. A browser tab opens on
+the dashboard in Host mode. Binh starts the same application on his MacBook, connected to the same
+Wi-Fi. Within a few seconds An's dashboard shows a second card in the topology panel, with the
+MacBook's chip name, its free memory and its estimated speed, and Binh's dashboard shows the name
+of An's cluster.
+
+\subsubsection{Detailed Specification}
+\ucspec{UC-01 Start a node and discover the swarm}
+{Host operator, worker owner}
+{Orchest is installed; the machines are on the same broadcast domain; UDP port 59001 and TCP ports 5555 and 8000 are not blocked by a local firewall.}
+{The user launches the application (launcher, \code{orchest-host} or \code{python apps/orchest.py}).}
+{1.~The application removes incomplete downloads left by a previous run. 2.~It creates the machine's credentials on first start (own CA and node certificate) or loads the existing ones. 3.~It starts the dashboard server, the local worker (tensor transport on port 5555) and the discovery service. 4.~Every 2\,s the node broadcasts a beacon with its hardware metrics; the host additionally broadcasts a host beacon with its address, cluster name and transport. 5.~A host that receives a worker beacon adds or refreshes the worker in its topology; a worker that receives a host beacon records the host. 6.~The dashboard polls the cluster status and renders the topology.}
+{A1.~A beacon from the host's own address is ignored. A2.~If the host was started with an allow-list of node ids, beacons from other ids are ignored and logged. E1.~If no beacon of a worker arrives for 15\,s the worker is removed from the active topology (it reappears with its next beacon).}
+{The host knows every reachable worker with fresh metrics; no model is loaded and no tensor connection has been opened yet.}
+{FR-01, FR-02, FR-06}
+
+\subsection{UC-02: Join a Cluster}
+\label{sec:uc-join}
+\subsubsection{Scenario}
+Discovery shows Binh's MacBook to An's host, but the two machines do not yet trust each other:
+each created its own certificate authority at first start, so a tensor connection between them
+would be rejected. An reads the dashboard token and the fingerprint of her cluster CA to Binh.
+Binh enters the token in his dashboard and presses \emph{Join cluster}; his dashboard shows the
+fingerprint it received, which matches the one on An's screen. From now on An's host can dispatch
+layers to the MacBook.
+
+\subsubsection{Detailed Specification}
+\ucspec{UC-02 Join a cluster (certificate enrolment)}
+{Worker owner (initiates), host operator (provides token and fingerprint)}
+{The host owns a cluster CA; the same dashboard token (at least 16 characters) is configured on both machines; the worker can reach the host's dashboard port.}
+{The worker owner presses \emph{Join cluster}, runs \code{join\_cluster.py}, or starts a worker with \code{--host-url}.}
+{1.~The worker keeps or creates its private key and builds a CSR containing its public key and node name. 2.~It sends the CSR to the host's enrolment endpoint with the token in the request header. 3.~The host checks the token, the CSR signature and the key type and size, signs a node certificate (valid two years) with its CA key and records the serial number. 4.~The host returns the CA certificate, the node certificate and the CA fingerprint. 5.~The worker verifies that the certificate matches its own key, that it is issued by the returned CA, and that the CA fingerprint equals the pinned value if one was given. 6.~It installs the files atomically, moves its previous CA to an archive folder and reloads its transport server.}
+{E1.~Missing or wrong token: the host answers 403 and nothing changes on the worker. E2.~Fingerprint mismatch: the worker refuses to join and reports a possible man-in-the-middle; no file is changed. E3.~The contacted machine is itself only a member, not a CA: enrolment is refused with the address of the real host. E4.~The URL points to the worker itself: refused. E5.~Malformed CSR, invalid signature, or a key weaker than EC P-256 / RSA-2048: refused.}
+{The worker holds a certificate signed by the host's CA and trusts only that CA; mutual TLS connections between the two machines succeed in both directions.}
+{FR-04, NFR-05, NFR-07}
+
+\subsection{UC-03: Plan and Deploy a Partition}
+\subsubsection{Scenario}
+An selects \emph{Qwen2.5-7B-Instruct} in the model list and presses \emph{Apply Partition} with the
+strategy \emph{Auto}. The pipeline map shows two stages: her desktop holds layers 0--19 and the
+second desktop in the lab holds layers 20--27; the MacBook is left out because using it would
+make the request slower. Each stage shows its predicted compute time, transfer time and memory.
+The workers start downloading their shards and the progress bars advance.
+
+\subsubsection{Detailed Specification}
+\ucspec{UC-03 Plan and deploy a partition}
+{Host operator}
+{At least the host node is enabled; a model is selected; for workers, UC-02 has been completed.}
+{The operator presses \emph{Apply Partition} (the engine start in UC-05 triggers the same flow if no plan exists).}
+{1.~The host reads the planning configuration (prompt length, new tokens, concurrency, objective, $\alpha$) and applies per-request overrides. 2.~It refreshes the topology and keeps the enabled nodes. 3.~It obtains the architecture of the model and builds the analytic layer profiles. 4.~It builds the RTT and bandwidth matrices from the latest link measurements. 5.~It runs the subset dynamic program with the calibrated cost model. 6.~It re-scores the resulting plan with the shared evaluator and stores the plan together with its provenance (solver, configuration, calibration source, predicted objective). 7.~It dispatches to every remote stage its layer range and the address of the next stage. 8.~The dashboard shows the plan and polls loading progress.}
+{A1.~Strategy \emph{Ratio}: the operator's ratios are converted to layer counts; if any stage violates memory the plan is refused with the list of violating stages. A2.~Strategy \emph{Fixed order}: the discovery-order dynamic program is used (for comparison). A3.~An \code{external/} model is selected: no partition is computed and prompts are relayed to the configured external provider. E1.~No assignment satisfies the memory constraint: the request fails with a message naming $\alpha$ and the fleet size; nothing is deployed. E2.~The fleet is larger than the subset limit: planning is refused with advice to raise the limit or use the fixed-order mode.}
+{A feasible plan is stored as the current plan; every remote stage has received its assignment (loading may still be in progress).}
+{FR-07 to FR-10, FR-13, FR-19, NFR-02 to NFR-04}
+
+\subsection{UC-04: Accept or Reject a Slice Request}
+\subsubsection{Scenario}
+Chi lends her gaming laptop to the lab's swarm but wants to stay in control. She switches off
+\emph{Auto-accept}. When the host plans a new model, a banner appears on her dashboard:
+``Host \emph{lab-host} requests layers 20--27 of Qwen2.5-7B-Instruct''. She presses \emph{Accept};
+the laptop downloads one shard and reports \emph{Ready}. Later, while she is playing, a second
+request arrives and she rejects it; the entry appears in her connection history.
+
+\subsubsection{Detailed Specification}
+\ucspec{UC-04 Accept or reject a slice request}
+{Worker owner}
+{The worker is running and is a member of the host's cluster.}
+{A slice-dispatch message arrives from the host.}
+{1.~The worker checks the model name against its allow-list. 2.~With auto-accept on, it records the connection as accepted and starts loading. 3.~With auto-accept off, it stores the request as pending, sets its status to \emph{invitation pending} and shows it in the dashboard. 4.~On \emph{Accept} the worker records the decision and starts loading in the background: it determines the shards needed, downloads them with progress reporting, loads only the tensors of its layers and moves them to the accelerator. 5.~It reports the loaded layer range in its status.}
+{A1.~On \emph{Reject} the request is discarded, the decision is logged and the status becomes \emph{rejected}; the host sees that the stage never becomes ready. E1.~Model not on the allow-list: the dispatch is refused and logged; the reason is returned to the host in the stage status. E2.~Loading fails (for example out of memory): the previous slice is not kept, the error is stored and reported to the host, partial downloads are cleaned up.}
+{Either the worker holds exactly the requested layer range and is \emph{Ready}, or it holds no slice and the reason is visible on both sides. The history contains an entry with time, host, model, layers and decision.}
+{FR-13, FR-14, NFR-07}
+
+\subsection{UC-05: Chat with Distributed Inference}
+\subsubsection{Scenario}
+With the plan deployed, An presses the engine button. The state changes to \emph{Initializing}
+while the stages finish loading, then to \emph{Running}. She types a question; words appear one by
+one, and the pipeline map highlights the stages. Binh, at his MacBook, types a follow-up in his own
+dashboard; the question and the answer appear in both browsers.
+
+\subsubsection{Detailed Specification}
+\ucspec{UC-05 Chat with distributed inference}
+{Chat user (on the host or on a worker), host operator (starts the engine)}
+{A model is selected. For the engine to reach \emph{Running}, every stage must report its layers loaded.}
+{The user sends a prompt.}
+{1.~If the prompt is typed on a worker, the worker's dashboard relays it to the host with the token and streams the answer back. 2.~The host formats the prompt with the model's chat template and tokenises it. 3.~It checks that prompt plus requested new tokens fit in the context reserved by the plan. 4.~\emph{Prefill}: the token ids pass through stage 0 (embedding and first layers), the activation is sent to each following stage, the last stage returns logits; every stage creates the KV cache of this session. 5.~The host samples a token (greedy at near-zero temperature, otherwise from the softmax). 6.~\emph{Decode}: only the new token is sent through the stages, each of which appends one position to its cache. 7.~Decoded text is streamed to all dashboards as server-sent events. 8.~Steps 5--7 repeat until the end-of-sequence token, the token limit or a stop request. 9.~The host releases the session's caches on every stage.}
+{A1.~\emph{Stop}: generation ends after the current step and caches are released. A2.~Demo mode (explicit flag): a canned answer marked as simulated is returned; no model is involved. E1.~Request exceeds the planned context: refused with the planned and requested sizes. E2.~A stage reports an error (not loaded, wrong layers, cache mismatch, out of memory, unreachable): generation stops with a message naming the stage, the layers, the node and the cause. E3.~The plan changed since the pipeline was built: the executor is rebuilt from the current plan before the request runs.}
+{The conversation log on the host contains the prompt and the answer; no KV cache of the session remains on any stage.}
+{FR-15 to FR-18, NFR-01}
+
+\subsection{UC-06: Manage the Fleet}
+\subsubsection{Scenario}
+The lab's swarm has grown to five machines with unhelpful generated names. An opens \emph{Manage
+Fleet}, renames them, pings each one, and disables the oldest laptop, whose fan becomes loud under
+load. The plan is recomputed without it. A machine that left the lab months ago is still listed as
+a saved entry; she deletes it.
+
+\subsubsection{Detailed Specification}
+\ucspec{UC-06 Manage the fleet}
+{Host operator}
+{The dashboard is in Host mode.}
+{The operator opens the fleet tab.}
+{1.~The dashboard lists all known nodes with alias, address, link mode (LAN, direct, reverse tunnel), status, application version and enabled flag. 2.~\emph{Rename} stores an alias. 3.~\emph{Enable/disable} toggles participation; with a model selected, the plan is recomputed with the last settings. 4.~\emph{Ping} measures the time to reach the node's tensor port (a TCP connection for LAN and direct nodes, a \code{PING} message through the tunnel for tunnelled nodes) and stores it as the link latency used by the planner. 5.~\emph{Delete} removes the node and its saved settings. 6.~Aliases, enabled flags and the cluster name are saved to the fleet configuration file.}
+{A1.~A worker running a different application version than the host is flagged. E1.~Ping fails: the node is shown as unreachable; its saved settings are kept. E2.~Re-planning after a toggle or a deletion finds no feasible plan: the response carries the planner's error message, which the dashboard displays. A2.~If the engine is loading or running, the new plan is deployed immediately so that host and workers never disagree on layer ranges.}
+{The fleet configuration reflects the operator's choices and survives a restart; subsequent plans use only enabled nodes.}
+{FR-05, FR-06, FR-19}
+
+\subsection{UC-07: Connect a Remote or NAT Worker}
+\subsubsection{Scenario}
+An wants to try a larger model than the lab's machines can hold and has access to a GPU in a Google
+Colab notebook. In the dashboard she opens \emph{Connect Remote VM, Google Cloud \& Google Colab},
+starts the public tunnel and copies the command shown. She pastes it into the Colab notebook
+together with the token. Half a minute later the notebook appears in the fleet with the link mode
+\emph{Reverse Tunnel}, and the next plan may place layers on it.
+
+\subsubsection{Detailed Specification}
+\ucspec{UC-07 Connect a remote or NAT worker}
+{Host operator, remote worker}
+{The dashboard token is configured on the host; the remote machine can reach the host's dashboard URL (directly, or through the public tunnel).}
+{The remote worker is started with \code{--host-url} (and \code{--reverse-tunnel} if it cannot accept inbound connections).}
+{1.~(Optional) the host starts a Cloudflare quick tunnel and obtains a public HTTPS URL for port 8000. 2.~The worker registers with its metrics, port and connection mode, presenting the token, and then sends a heartbeat every 3\,s. 3.~\emph{Direct mode}: the worker first enrols (UC-02) and advertises a reachable address; the host later connects to it with mutual TLS. 4.~\emph{Reverse-tunnel mode}: the worker opens a long-lived HTTP stream to the host and advertises the address \code{tunnel://<node id>}; the host writes framed requests into the stream and the worker posts each reply back. 5.~The host stores conservative link defaults (25\,ms, 100\,Mbit/s) until a ping updates them. 6.~The node appears in the fleet and is eligible for planning.}
+{A1.~The operator adds a reachable VM manually by address and port; the host probes the port before adding it. E1.~Wrong or missing token: registration is refused (403). E2.~The stream breaks: pending requests fail immediately with a connection error; the worker reconnects and re-registers. E3.~A request relayed by the public tunnel arrives from the loopback address: it is still treated as remote and must carry the token.}
+{The remote worker is part of the topology with its link mode; tensors to it are routed transparently through the tunnel registry or a direct mTLS connection.}
+{FR-03, FR-04, NFR-05, NFR-06}
+
+\subsection{UC-08: Manage Models, Benchmark and Update}
+\subsubsection{Scenario}
+After a month of experiments Binh's MacBook is short of disk space. He opens \emph{Installed
+Models}: three models are listed with their sizes, one of them marked incomplete. He deletes the
+incomplete one and an old model, recovering several gigabytes. He then re-runs the hardware
+benchmark, because he has closed the applications that were competing for memory, and finally
+accepts the update that the dashboard offers.
+
+\subsubsection{Detailed Specification}
+\ucspec{UC-08 Manage installed models, benchmark the hardware, update the application}
+{Host operator, worker owner}
+{The dashboard is open on the machine concerned.}
+{The user opens the corresponding dialog.}
+{\emph{Models:} 1.~The system scans the application's model folder (and optionally the system cache) and lists each model with repository id, number of layers, architecture, data type, revision, time, size and state (ready, configuration only, incomplete). 2.~On \emph{Delete} it verifies that the path lies strictly inside a model folder and removes it. 3.~\emph{Clean} removes incomplete files, stale locks and aborted downloads. \emph{Benchmark:} 4.~The node runs a short transformer-like workload with warm-up, records throughput and temperature, classifies itself into a performance tier and saves a local profile that replaces the nominal speed estimate. \emph{Update:} 5.~The application fetches the release manifest and compares versions. 6.~On confirmation it downloads the archive, verifies its SHA-256, extracts it safely, overlays the code while preserving models, credentials, fleet settings and tokens, reinstalls dependencies only if they changed, and restarts.}
+{E1.~Delete with a path outside the model folders (including a sibling folder sharing a prefix): refused. E2.~Checksum mismatch: the update is aborted before any file is modified. E3.~Archive contains paths escaping the destination or links: aborted. A1.~The benchmark also runs automatically every five minutes while the engine is in stand-by.}
+{Disk space is reclaimed; or the node's measured speed is stored; or the application runs the new version with user data intact.}
+{FR-20 to FR-22, NFR-07, NFR-10}
+
+\subsection{UC-09: Measure the Cluster and Recalibrate the Cost Model}
+\subsubsection{Scenario}
+After a few weeks the lab wants to know how good the planner's predictions are on its own
+machines. Dung, who maintains the swarm, writes a small plans file with four candidate partitions
+of the model in use, one of them the planner's choice, and runs the measurement script overnight.
+In the morning the report shows the measured time to first token of each plan, the regret of the
+planner's choice with a confidence interval, and the peak memory of every stage. He converts the
+per-stage timings into calibration samples, re-runs the evaluation script, and restarts the host
+with the new dataset so that subsequent plans use per-node factors.
+
+\subsubsection{Detailed Specification}
+\ucspec{UC-09 Measure the cluster and recalibrate the cost model}
+{Host operator in the role of experimenter}
+{Workers are members of the host's cluster and run with auto-accept; the host holds the full model if fidelity is to be measured; a plans file lists the candidate plans with exactly one marked as the planner's choice.}
+{The operator runs the measurement script with the command \code{fidelity}, \code{latency} or \code{all}.}
+{1.~\emph{Fidelity}: the script loads the unsliced reference model, builds the executor for the chosen plan, decodes the fixed prompt set greedily with both, and records token agreement and logit differences. 2.~\emph{Latency}: for each round the plans are shuffled; each plan is deployed and awaited, warm-up requests are discarded, and the recorded requests alternate between the selection half and the evaluation half. 3.~The script computes per-plan statistics with bootstrap intervals, memory feasibility against the predictions, and physical regret. 4.~It writes one JSON report including the environment and the metric definitions. 5.~The operator converts the stage observations into a calibration dataset, runs the evaluation script on it (split by prompt length, fit, held-out error) and points the host's planning configuration to the new dataset.}
+{E1.~A plan fails to load or runs out of memory: the failure is recorded for that plan, counted in the memory section, and the experiment continues with the other plans. E2.~The planner's plan itself failed: physical regret is reported as not measurable, with the reason. E3.~No plan or more than one plan is marked as the planner's choice: regret is not computed. E4.~The fit is given held-out data: refused.}
+{A measurement report and, optionally, a new versioned calibration dataset exist; the frozen dataset is never modified.}
+{FR-11, FR-12, FR-23, NFR-11}
+
+\subsection{Activity View of a Generation}
+
+Figure~\ref{fig:activity} complements UC-05 with the decisions taken on the host for one prompt,
+including the refusals that protect the swarm from running outside what was planned.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >={Stealth[length=1.8mm]}, node distance=4.5mm,
+  act/.style={draw, rounded corners=4pt, fill=blue!5, minimum width=40mm, minimum height=6.5mm, align=center},
+  dec/.style={draw, diamond, aspect=2.6, fill=yellow!14, inner sep=1pt, align=center},
+  stop/.style={draw, rounded corners=4pt, fill=red!8, minimum width=33mm, minimum height=6.5mm, align=center}]
+\node[act] (a1) {receive prompt (local or relayed)};
+\node[dec, below=of a1] (d1) {plan current\\ and deployed?};
+\node[act, below=of d1] (a2) {apply chat template, tokenise};
+\node[dec, below=of a2] (d2) {fits planned\\ context?};
+\node[act, below=of d2] (a3) {prefill through all stages (reset caches)};
+\node[act, below=of a3] (a4) {sample token, stream text};
+\node[dec, below=of a4] (d3) {end token, limit\\ or stop?};
+\node[act, below=of d3] (a5) {release session on every stage};
+\node[act, right=14mm of a4] (a6) {decode step: send one position\\ with \code{past\_len}};
+\node[stop, right=12mm of d1] (s1) {re-plan / deploy,\\ rebuild executor};
+\node[stop, right=12mm of d2] (s2) {refuse: context exceeded};
+\node[stop, left=10mm of a4] (s3) {stage error:\\ report stage, node, cause};
+\draw[->] (a1)--(d1); \draw[->] (d1)-- node[right]{yes} (a2); \draw[->] (d1)-- node[above]{no} (s1);
+\draw[->] (s1.south) |- (a2.east);
+\draw[->] (a2)--(d2); \draw[->] (d2)-- node[right]{yes} (a3); \draw[->] (d2)-- node[above]{no} (s2);
+\draw[->] (a3)--(a4); \draw[->] (a4)--(d3); \draw[->] (d3)-- node[right]{yes} (a5);
+\draw[->] (d3.east) -| node[above, pos=0.25]{no} (a6.south); \draw[->] (a6)--(a4);
+\draw[->, dashed] (a3.west) -| (s3.north); \draw[->, dashed] (s3.south) |- (a5.west);
+\end{tikzpicture}
+\vspace{10pt}
+\caption{Activity view of one generation on the host. Dashed: any stage error ends the generation
+and releases the session.}
+\label{fig:activity}
+\end{figure}

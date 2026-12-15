@@ -1,0 +1,156 @@
+\section{Conclusion}
+\label{sec:conclusion}
+
+\subsection{Discussion}
+
+\paragraph*{What was achieved.} The project set out to make a group of ordinary, different
+computers run one language model together, correctly, with a plan that is provably the best under
+a stated model, and safely enough to be used on a shared network. Measured against the objectives
+of Section~\ref{sec:objectives}:
+
+\begin{itemize}
+  \item \textbf{O1--O2 (formulate and solve).} The placement problem is formulated with three
+        objectives and a seven-term memory constraint, and solved exactly by a subset dynamic
+        program with $O(KL^2)$ cost-model evaluations. Optimality is verified against exhaustive
+        search, brute force and simulation in the automated suite, and the solver agrees with the
+        all-orders baseline in all 12 benchmark scenarios.
+  \item \textbf{O3 (calibrate and evaluate honestly).} The cost model is calibrated at three
+        levels with enforced data quarantine. On held-out samples the compute prediction error
+        falls from 70.8\% to 17.5\% (4.7\% per model). All methods are scored by one evaluator. The
+        report distinguishes model-based results from hardware measurements, and says which of the
+        latter are still missing.
+  \item \textbf{O4 (execute).} Generation runs end to end over real sockets with selective weight
+        loading and a distributed KV cache; equivalence with single-machine inference is asserted
+        token by token and logit by logit in the test suite.
+  \item \textbf{O5 (secure).} Membership is defined by a per-cluster certificate authority,
+        transport is mutually authenticated and fails closed, the management API requires a token
+        from other machines, and workers restrict what they load.
+  \item \textbf{O6 (package).} One application serves every role, with a dashboard, installers for
+        three operating systems, cloud and Colab workers, a release pipeline and verified updates.
+\end{itemize}
+
+\paragraph*{What the results mean.} The benchmark carries two messages that we did not fully expect
+at the start. The first is that for a model that fits on the best machine, the best distributed
+plan is \emph{not to distribute}: every cut adds a transfer and moves work to slower hardware, so
+heuristics that always use every machine are several times slower than a single node. The value of
+a swarm is to run models that fit nowhere, and the planner's job includes recognising when it is
+not needed. The second is that, among the components of the planner, the choice and order of
+machines dominates everything else. A dynamic program that optimises the cut points exactly but
+inherits the discovery order is on average three times slower than the subset program, whereas
+refinements of the cost model (staging terms, calibration factors) changed the chosen plan in one
+scenario out of twelve. Accuracy of the cost model matters for trusting the predicted latency and
+above all for the memory verdict, where the KV-cache term decides between a plan that runs and one
+that fails in the middle of a generation.
+
+The load simulation of Section~\ref{sec:load-sim} adds a third message: the default objective is
+right for one user and wrong for many. Minimising the latency of one request concentrates layers on
+the fastest machine, which then limits how many requests the swarm can serve, and the sessions that
+queue up need more KV-cache memory than the plan was sized for. Which plan is ``optimal'' depends on
+the expected load, and the planner should be told.
+
+\paragraph*{Limitations.} We list them without softening, because several of them bound the claims
+of the report.
+
+\begin{enumerate}
+  \item \textbf{Hardware evidence is incomplete.} End-to-end latency, physical regret and the
+        false-feasible rate on real machines are not reported here. The benchmark of
+        Section~\ref{sec:eval} is model-based and uses synthetic node specifications; its numbers
+        compare decisions under one evaluator and are not predictions about any particular cluster.
+  \item \textbf{The calibration dataset is very small.} Six single-layer samples from one CUDA
+        device, two of them held out. Apple Silicon and CPU nodes are uncalibrated; the nominal
+        speed estimates for them are rough.
+  \item \textbf{Single-request objective, no admission control.} The default plan is optimal for
+        one request at a time. The runtime admits any number of concurrent sessions, although the
+        stage memory of the plan admits only a few KV caches; the load simulation shows this limit
+        being exceeded at moderate load. The simulation itself is model-based.
+  \item \textbf{Simplified physics.} The decode model uses nominal memory bandwidths and has not
+        been calibrated (the dataset contains prefill timings only); link
+        bandwidth is a default or a single probe rather than a continuously measured quantity;
+        thermal throttling and battery state are profiled but not yet part of the cost. The
+        communication model assumes blocking receive-then-compute.
+  \item \textbf{Star-shaped execution.} Every activation returns to the host between stages, which
+        doubles the number of network hops per cut compared with a relay, whereas the planner's
+        link term prices one transfer per cut. The cost model and the runtime are therefore not
+        yet aligned on this point.
+  \item \textbf{The micro-batch objective is implemented in the planner only.} The runtime
+        executes one request at a time through the pipeline; the makespan formula assumes
+        independent micro-batches and does not apply to chunks of a single prompt that share a KV
+        cache.
+  \item \textbf{Exponential planning.} The subset program is limited to about a dozen nodes;
+        larger fleets fall back to the fixed-order program, whose weakness the benchmark
+        demonstrates.
+  \item \textbf{No recovery of an interrupted generation.} A failed worker is detected and excluded
+        from the next plan, but its KV caches are lost and the running request fails.
+  \item \textbf{Security boundaries.} Members are fully trusted; there is no certificate
+        revocation; first enrolment over plain HTTP is trust-on-first-use unless the fingerprint
+        is pinned; discovery beacons are unauthenticated.
+\end{enumerate}
+
+\paragraph*{Lessons learned.} The most valuable lessons of the project were methodological. A cost
+model with a wrong unit (one position instead of $S$) produced plausible plans for weeks. A
+transport that fell back to plaintext worked perfectly. An accuracy figure obtained from synthetic
+noise looked better than any real measurement could. A planner that was optimal in the experiments
+was not the planner the application deployed. In each case the system \emph{ran}, and only a
+reviewer asking for the evidence behind a claim exposed the gap. The corresponding safeguards
+(one evaluator, quarantine enforced in code, fail-closed transport, the host scoring its own plan,
+tests that count operations instead of timing them) are, in our view, the part of this project
+most worth reusing.
+
+
+\subsection{Summary of Individual Contributions}
+
+Table~\ref{tab:contrib} summarises the individual work of each student, complementing the
+division stated in Section~\ref{sec:workdivision}. Both students took part in every review round
+and in the integration of the two planes.
+
+\begin{table}[!htb]
+\centering
+\caption{Individual contributions.}
+\label{tab:contrib}
+\small
+\begin{tabular}{p{2.0cm}p{6.0cm}p{6.2cm}}
+\toprule
+ & \textbf{\SOne{} (planning plane)} & \textbf{\STwo{} (execution plane)}\\
+\midrule
+Design & problem formulation; three objectives; seven-term memory model; six-term communication model; subset dynamic program; threshold enumeration for micro-batches; evaluation methodology with three kinds of evidence & tensor protocol; star execution with distributed KV cache and consistency rules; connection pooling with at-most-once semantics; per-cluster PKI and enrolment; reverse tunnel; access control\\
+Implementation & \code{orchest/partitioner} (cost model, calibrator, solvers, baselines, ablation, scenarios, planning configuration); planner integration in the host; evaluation and calibration scripts & \code{orchest/executor}, \code{orchest/network}, \code{orchest/models}; dashboard server and web client; installers, release pipeline, updater; measurement harness execution path\\
+Testing & 88 test functions (157 cases): optimality against oracle and brute force, flow-shop simulation, complexity by counting, cost-model formulas, calibration hygiene, planner integration & 94 test functions (98 cases): numerical equivalence, transport and pooling, negative security tests, remote workers and tunnel, model policy, updater, regressions\\
+Report & Sections~\ref{sec:theory-opt}, \ref{sec:costmodel}, \ref{sec:solver-design}, \ref{sec:impl-partA}, \ref{sec:test-partA}, \ref{sec:eval} & Sections~\ref{sec:theory-sec}, \ref{sec:runtime-design}, \ref{sec:security-design}, \ref{sec:impl-partB}, \ref{sec:test-partB}, \ref{sec:deployment}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Future Work}
+
+\begin{enumerate}
+  \item \textbf{Complete the hardware study.} Run the measurement protocol of
+        Section~\ref{sec:hw-protocol} on the two-machine test bed and on a larger mixed cluster;
+        report fidelity on the 100-prompt set, measured latency per plan, physical regret with
+        confidence intervals and the false-feasible rate; rebuild the calibration from per-stage
+        timings with per-node factors, including Apple Silicon; replay the load simulation from the
+        measured timings.
+  \item \textbf{Relay execution.} Let each worker forward its output directly to the next stage
+        (the dispatch message already carries the successor's address), keeping the host informed
+        by lightweight traces; this removes one hop per cut and aligns the runtime with the link
+        term of the cost model.
+  \item \textbf{Load-aware objectives and admission control.} Add a capacity objective that
+        minimises the largest per-node busy time per request, prefill plus decode
+        (Equation~\ref{eq:saturation}), solvable by the bottleneck program with that cost; let the
+        operator choose between it and single-request latency from the expected load; limit the
+        number of concurrent sessions to what the plan's memory admits and queue the others at the
+        host; calibrate the decode term on measured time per output token, using measured
+        per-message overheads for the single-position transfers of the decode phase.
+  \item \textbf{Online adaptation.} Measure link bandwidth and node speed continuously, include
+        thermal and battery state in the cost, and re-plan between requests when the predicted
+        gain exceeds the cost of moving layers.
+  \item \textbf{Fault tolerance.} Checkpoint or replicate KV caches so that a generation can
+        continue on a new plan after a worker fails.
+  \item \textbf{Larger fleets.} Replace the exact program beyond a dozen nodes by a bounded search
+        (for example, restricting subsets to the $k$ most capable nodes, or beam search over
+        states) with a quality bound from the relaxed problem.
+  \item \textbf{Combination with quantisation.} Add quantised weights as a per-stage choice, so
+        that the planner trades precision against the number of machines.
+  \item \textbf{Security hardening.} Enrolment over an authenticated channel by default,
+        certificate revocation, authenticated discovery, and protection of activations against a
+        curious member.
+\end{enumerate}

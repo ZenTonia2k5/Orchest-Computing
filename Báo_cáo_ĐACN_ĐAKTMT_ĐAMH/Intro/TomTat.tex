@@ -1,0 +1,45 @@
+\section*{Abstract}
+\thispagestyle{empty}
+
+Large language models (LLMs) are increasingly useful on private data, yet even a mid-sized model
+does not fit in the memory of a typical laptop or desktop GPU. A household, a laboratory or a small
+office, however, usually owns several such machines. This project builds \textbf{Orchest
+Computing}, a platform that joins heterogeneous personal computers (Windows, macOS and Linux
+machines with NVIDIA CUDA GPUs, Apple Silicon or only a CPU, plus optional cloud or Google Colab
+workers) into one inference pipeline: the layers of a decoder-only transformer are cut into
+contiguous segments, each segment is loaded on one machine, and activations flow from machine to
+machine for every generated token.
+
+The work has two halves that correspond to the two disciplines of the project. The
+\emph{planning plane} (Computer Science) decides which machine runs which layers. It contains an
+analytical cost model of prefill and decode latency, of the six components of an activation
+transfer and of the full per-stage memory footprint including the key--value cache; a calibration
+procedure that fits the model to measurements while keeping held-out data quarantined; and an
+exact subset dynamic program, of complexity $O(2^K K^2 L^2)$ for $K$ machines and $L$ layers, that
+optimises the node assignment and the cut points together for single-request latency, for the
+pipeline bottleneck, or for the makespan of $G$ micro-batches. The \emph{execution plane}
+(Computer Engineering) makes the plan run: selective loading of only the weight shards a machine
+needs, a per-session distributed KV cache with desynchronisation detection, a binary tensor
+protocol over mutually authenticated TLS with connection pooling, zero-configuration discovery,
+a per-cluster public-key infrastructure with token-based enrolment, a reverse HTTP tunnel for
+machines behind NAT, a web dashboard, native installers and over-the-air updates.
+
+The system is covered by 193 automated test functions (266 test cases). On a model-based
+benchmark of 12 scenarios the planner's choice is never worse than any baseline, the
+discovery-order dynamic program used by earlier designs is on average $3.0\times$ slower, and
+ignoring the KV cache in the memory model produces plans that do not fit in 3 of 12 scenarios.
+Calibration reduces the held-out prediction error of the compute model from 70.8\% to 17.5\%
+(4.7\% with per-model factors). A discrete-event simulation of concurrent chat sessions, validated
+against the planner and against Little's law, shows the other side of the default objective: the
+plan with the lowest single-request latency for Qwen2.5-7B concentrates the work on one machine
+and sustains 2.2 times fewer requests per second than an equal-layer split, and it admits fewer
+simultaneous sessions than arrive at moderate load. The report states precisely which results are
+model-based or simulated and which measurements on physical hardware remain to be completed.
+
+\medskip
+\noindent\textbf{Keywords:} distributed inference, large language models, edge computing, model
+partitioning, dynamic programming, cost model calibration, discrete-event simulation, KV cache,
+mutual TLS.
+
+\clearpage
+\pagenumbering{arabic}

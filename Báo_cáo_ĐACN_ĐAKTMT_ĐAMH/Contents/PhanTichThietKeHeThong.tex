@@ -1,0 +1,903 @@
+\section{System Analysis and Design}
+\label{sec:design}
+
+\subsection{Entity-Relationship Diagram (ERD)}
+\label{sec:erd}
+
+This subsection is common work. Orchest does not use a relational database: a swarm is small, its
+state is mostly volatile (who is online, what is loaded), and the few things that must survive a
+restart are naturally files owned by one machine. The entity--relationship view of
+Figure~\ref{fig:erd} is therefore a \emph{conceptual} data model. It fixes the vocabulary shared by
+the two halves of the project; Table~\ref{tab:stores} then states where each persistent entity is
+stored.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize, node distance=6mm,
+  ent/.style={draw, rectangle split, rectangle split parts=2, rounded corners=1.5pt, text width=31mm, align=left, fill=blue!4, inner sep=2.5pt},
+  rel/.style={-{Stealth[length=1.8mm]}, semithick}, lab/.style={font=\tiny, fill=white, inner sep=1pt}]
+\node[ent] (cluster) at (0,0) {\textbf{Cluster}\nodepart{two}name\\ CA fingerprint\\ dashboard token};
+\node[ent] (node) at (5.0,0) {\textbf{Node}\nodepart{two}node id, alias, enabled\\ address, port, link mode\\ OS, CPU, RAM, status\\ last RTT, last bandwidth};
+\node[ent] (gpu) at (10.0,0) {\textbf{Accelerator}\nodepart{two}device type (cuda/mps/cpu)\\ free / total memory\\ estimated TFLOPs, temperature};
+\node[ent] (cred) at (0,-3.2) {\textbf{Credential}\nodepart{two}node certificate, serial\\ validity, role (ca / member)};
+\node[ent] (plan) at (5.0,-3.2) {\textbf{Plan}\nodepart{two}model, solver, objective\\ planning configuration\\ predicted objective, calibrated?};
+\node[ent] (stage) at (10.0,-3.2) {\textbf{Stage} (SliceAssignment)\nodepart{two}first layer, last layer\\ predicted compute / transfer ms\\ predicted memory MB};
+\node[ent] (model) at (0,-6.4) {\textbf{Model}\nodepart{two}repository id, $L$, $H$, $I$\\ heads, KV heads, dtype};
+\node[ent] (layer) at (5.0,-6.4) {\textbf{LayerProfile}\nodepart{two}index, parameters\\ weight MB, FLOPs per token\\ output shape};
+\node[ent] (session) at (10.0,-6.4) {\textbf{Session}\nodepart{two}session id\\ cached positions per stage};
+\node[ent] (calib) at (2.5,-9.4) {\textbf{CalibrationSample}\nodepart{two}model, prompt length, layers\\ node, device type\\ measured compute / staging / memory\\ role (calibration / held-out)};
+\node[ent] (param) at (8.0,-9.4) {\textbf{CalibrationParameters}\nodepart{two}compute factor: global, per device,\\ per node, per model\\ memory factor, staging terms};
+\draw[rel] (cluster) -- node[lab]{1 has N} (node);
+\draw[rel] (node) -- node[lab]{1 has N} (gpu);
+\draw[rel] (node.south west) -- node[lab]{1 holds 1} (cred.north east);
+\draw[rel] (cluster) -- node[lab]{CA signs N} (cred);
+\draw[rel] (plan) -- node[lab]{1 has 1..K} (stage);
+\draw[rel] (stage.north) -- node[lab, pos=0.45]{N runs on 1} (node.south east);
+\draw[rel] (plan.south west) -- node[lab]{N for 1} (model.north east);
+\draw[rel] (model) -- node[lab]{1 has $L$} (layer);
+\draw[rel] (stage) -- node[lab]{1 caches N} (session);
+\draw[rel] (stage.south west) -- node[lab]{covers range} (layer.north east);
+\draw[rel] (calib) -- node[lab]{N fit 1} (param);
+\draw[rel] (7.45,-8.72) -- node[lab, pos=0.55]{used by} (7.45,-4.55) -- (plan.south east);
+\draw[rel] (calib.north west) -- node[lab]{about} (model.south);
+\end{tikzpicture}
+\vspace{10pt}
+\caption{Conceptual entity--relationship view of Orchest.}
+\label{fig:erd}
+\end{figure}
+
+The central relationship is \emph{Plan -- Stage -- Node}: a plan is an ordered list of at most $K$
+stages, each stage covers a contiguous layer range of the model and runs on exactly one node, and a
+node runs at most one stage of a plan. The last property is a design decision with consequences
+for the solver (Section~\ref{sec:solver-design}): memory is a per-node resource, so a node holding
+two separate segments would need their footprints added before the feasibility test.
+
+\begin{table}[!htb]
+\centering
+\caption{Persistent stores. All paths are relative to the application directory \code{OC/}; none of
+the per-machine files is tracked by version control.}
+\label{tab:stores}
+\small
+\begin{tabular}{p{5.4cm}p{1.8cm}p{7.0cm}}
+\toprule
+\textbf{Store} & \textbf{Owner} & \textbf{Content}\\
+\midrule
+\code{cluster\_nodes\_config.json} & host & cluster name; per node: alias, enabled flag, time of last change\\
+\code{certs/} & every node & CA certificate; CA key (host only); node certificate and key; CurveZMQ keys; \code{cluster.json} (role, CA fingerprint, host URL, issued certificates); \code{archive/} with replaced credentials\\
+\code{.env} & every node & Hugging Face token, dashboard token, optional external provider keys\\
+\code{models/} & every node & downloaded shards in the Hugging Face cache layout\\
+\code{hardware\_profile\_local.json} & every node & result of the local benchmark (measured TFLOPs)\\
+planning configuration (JSON, optional) & host & prompt length, new tokens, concurrency, objective, $\alpha$, subset limit, calibration dataset\\
+\code{data/calibration\_dataset\_v1.json} & repository & frozen, versioned profiling measurements\\
+\code{evaluation\_report.json} & repository & output of the reproducible evaluation\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{System Architecture}
+\label{sec:architecture}
+
+\subsubsection{Overview (common)}
+
+Orchest is a single application with three planes (Figure~\ref{fig:arch}).
+
+\begin{itemize}
+  \item The \textbf{control plane} is what the user sees and what forms the cluster: the dashboard
+        and its HTTP API, discovery, membership and credentials, fleet configuration, model
+        management, benchmark and update.
+  \item The \textbf{planning plane} turns ``a model and a set of nodes'' into a plan. It is pure
+        computation over data structures: it opens no socket and loads no model. Its inputs are
+        node metrics, layer profiles, link measurements, a planning configuration and calibration
+        parameters; its output is a list of stages with predictions.
+  \item The \textbf{execution plane} turns a plan into tokens: it loads the slices, moves tensors,
+        keeps the caches and drives the generation loop, and it reports per-stage traces.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+  box/.style={draw, rounded corners=2pt, minimum height=7mm, align=center, fill=white},
+  plane/.style={draw, rounded corners=3pt, inner sep=3mm},
+  arr/.style={-{Stealth[length=2mm]}, semithick}]
+% control plane
+\node[box, minimum width=30mm] (dash) at (0,0) {Dashboard (FastAPI + web UI)};
+\node[box, minimum width=24mm] (disc) at (3.6,0) {UDP discovery};
+\node[box, minimum width=27mm] (pki) at (6.9,0) {PKI + enrolment};
+\node[box, minimum width=28mm] (models) at (10.4,0) {Model store, updater};
+\node[plane, fit=(dash)(models), fill=gray!6, label={[font=\footnotesize\bfseries]above left:Control plane}] (cp) {};
+\node[box, minimum width=30mm] at (0,0) {Dashboard (FastAPI + web UI)};
+\node[box, minimum width=24mm] at (3.6,0) {UDP discovery};
+\node[box, minimum width=27mm] at (6.9,0) {PKI + enrolment};
+\node[box, minimum width=28mm] at (10.4,0) {Model store, updater};
+% planning plane
+\node[box, minimum width=24mm] (prof) at (-0.3,-2.6) {Node / model\\ profilers};
+\node[box, minimum width=22mm] (cost) at (2.5,-2.6) {Cost model};
+\node[box, minimum width=22mm] (cal) at (2.5,-3.9) {Calibrator};
+\node[box, minimum width=24mm] (dp) at (5.2,-2.6) {Partition solvers\\ (subset DP)};
+\node[box, minimum width=24mm] (base) at (5.2,-3.9) {Baselines, oracle,\\ ablation};
+\node[plane, fit=(prof)(base)(cal), fill=blue!5, label={[font=\footnotesize\bfseries, anchor=north west]south west:Planning plane (\SOne)}] (pp) {};
+\node[box, minimum width=24mm] at (-0.3,-2.6) {Node / model\\ profilers};
+\node[box, minimum width=22mm] at (2.5,-2.6) {Cost model};
+\node[box, minimum width=22mm] at (2.5,-3.9) {Calibrator};
+\node[box, minimum width=24mm] at (5.2,-2.6) {Partition solvers\\ (subset DP)};
+\node[box, minimum width=24mm] at (5.2,-3.9) {Baselines, oracle,\\ ablation};
+% execution plane
+\node[box, minimum width=22mm] (gen) at (8.6,-2.6) {Generator};
+\node[box, minimum width=22mm] (exe) at (11.2,-2.6) {Pipeline\\ executor};
+\node[box, minimum width=22mm] (slice) at (8.6,-3.9) {Slicer, KV cache};
+\node[box, minimum width=22mm] (tr) at (11.2,-3.9) {Tensor transport\\ (mTLS, tunnel)};
+\node[plane, fit=(gen)(tr), fill=orange!7, label={[font=\footnotesize\bfseries, anchor=north east]south east:Execution plane (\STwo)}] (ep) {};
+\node[box, minimum width=22mm] at (8.6,-2.6) {Generator};
+\node[box, minimum width=22mm] at (11.2,-2.6) {Pipeline\\ executor};
+\node[box, minimum width=22mm] at (8.6,-3.9) {Slicer, KV cache};
+\node[box, minimum width=22mm] at (11.2,-3.9) {Tensor transport\\ (mTLS, tunnel)};
+\node[box, minimum width=44mm, fill=yellow!12] (host) at (5.2,-1.25) {Host orchestrator / Worker node};
+\draw[arr] (cp.south) -- (host.north);
+\draw[arr] (host.south west) -- (pp.north);
+\draw[arr] (host.south east) -- (ep.north west);
+\draw[arr, dashed] ($(pp.east)+(0,0.35)$) -- node[above, font=\tiny]{plan} ($(ep.west)+(0,0.35)$);
+\draw[arr, dashed] ($(ep.west)+(0,-0.9)$) -- node[below, font=\tiny]{traces} ($(pp.east)+(0,-0.9)$);
+\end{tikzpicture}
+\vspace{10pt}
+\caption{Architecture: three planes joined by the host orchestrator and the worker node. Dashed
+arrows are the only data exchanged between the two individual halves.}
+\label{fig:arch}
+\end{figure}
+
+\paragraph*{Process view.} Every machine runs one operating-system process containing the dashboard
+server, a \emph{host orchestrator} object and a \emph{local worker} object. A machine acts as host
+when its operator plans and starts the engine there; the same machine is simultaneously a worker
+of its own swarm (stage 0 usually runs in-process on the host). Background threads handle the
+discovery beacons, the tensor server's connections, the heartbeat to a remote host, the reverse
+tunnel, model loading with download monitoring, and the periodic benchmark. Ports are fixed by
+convention: UDP~59001 for discovery, TCP~5555 for tensors, TCP~8000 for the dashboard and the
+tunnel.
+
+\paragraph*{Module view.} Table~\ref{tab:modules} maps the planes to the packages of the code base.
+
+\begin{table}[!htb]
+\centering
+\caption{Packages of the code base (\code{OC/}) with their size in lines of Python.}
+\label{tab:modules}
+\small
+\begin{tabular}{p{3.1cm}p{8.6cm}rr}
+\toprule
+\textbf{Package} & \textbf{Responsibility} & \textbf{Files} & \textbf{Lines}\\
+\midrule
+\code{orchest/partitioner} & cost model, calibration, solvers, baselines, ablation, scenarios, planning configuration & 9 & 4\,495\\
+\code{orchest/profiler} & node, model, network and prefill profilers; hardware benchmark; numerical auditor & 8 & 2\,166\\
+\code{orchest/evaluation} & hardware measurement harness & 2 & 651\\
+\code{orchest/executor} & host orchestrator, worker node, pipeline executor, generator, KV cache, fault monitor & 8 & 2\,103\\
+\code{orchest/network} & protocol, transports, discovery, PKI, tunnels, API access control, token store & 12 & 2\,911\\
+\code{orchest/models} & slicer, model policy, model store & 5 & 937\\
+\code{orchest/updater.py} & over-the-air update & 1 & 288\\
+\code{apps} & launchers, CLI, dashboard server (the web client adds 8\,203 lines of HTML, CSS and JavaScript) & 5 & 1\,951\\
+\code{scripts} & evaluation, measurement, certificates, release & 10 & 1\,275\\
+\code{tests} & automated tests & 29 & 5\,431\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\paragraph*{Main classes.} Figure~\ref{fig:classes} shows the principal classes of the two planes
+and the three data classes they share. The planning plane is built around one stateless
+calculator and one solver object; baselines, ablation and the host all go through the same two.
+The execution plane is built around the executor, which is the only class that knows whether a
+stage is local or remote.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+  cls/.style={draw, rectangle split, rectangle split parts=2, text width=36mm, align=left, inner sep=2.5pt, fill=white},
+  dep/.style={-{Stealth[length=1.8mm]}, dashed}, own/.style={-{Stealth[length=1.8mm]}}]
+% planning
+\node[cls, fill=blue!5] (pcc) at (0,0) {\textbf{PartitionCostCalculator}\nodepart{two}compute\_time\_ms()\\ comm\_time\_ms()\\ calculate\_stage\_memory\_footprint()\\ extract\_model\_config()};
+\node[cls, fill=blue!5] (dp) at (0,-2.9) {\textbf{DynamicPartitioner}\nodepart{two}solve\_subset\_dp()\\ solve\_microbatch\_from\_costs()\\ partition() \; partition\_by\_ratio()\\ measured\_oracle\_search()};
+\node[cls, fill=blue!5] (pb) at (0,-5.6) {\textbf{PartitionBaselines}\nodepart{two}evaluate\_plan()\\ run\_suite()};
+\node[cls, fill=blue!5] (cal) at (4.6,-5.6) {\textbf{CostModelCalibrator}\nodepart{two}split\_calibration\_and\_heldout\_data()\\ fit() \; evaluate\_heldout()};
+% shared
+\node[cls, fill=yellow!12] (nm) at (4.6,0.3) {\textbf{NodeMetrics}\nodepart{two}node id, memory, gpus[ ]};
+\node[cls, fill=yellow!12] (lp) at (4.6,-1.3) {\textbf{LayerProfile}\nodepart{two}weight MB, FLOPs, shape};
+\node[cls, fill=yellow!12] (sa) at (4.6,-3.1) {\textbf{SliceAssignment}\nodepart{two}node, layer range,\\ predicted ms and MB};
+% execution
+\node[cls, fill=orange!8] (host) at (9.3,0) {\textbf{HostOrchestrator}\nodepart{two}start\_discovery()\\ plan\_model\_slicing()\\ deploy\_slice\_plan()};
+\node[cls, fill=orange!8] (exe) at (9.3,-2.6) {\textbf{SwarmPipelineExecutor}\nodepart{two}dispatch\_slice\_plan()\\ forward\_pipeline()\\ wait\_until\_ready() \; release\_session()};
+\node[cls, fill=orange!8] (gen) at (9.3,-4.9) {\textbf{SwarmAutoregressiveGenerator}\nodepart{two}generate\_stream()};
+\node[cls, fill=orange!8] (wk) at (9.3,-6.6) {\textbf{WorkerNode}\nodepart{two}accept\_request() \; reject\_request()\\ \_handle\_forward\_tensor()};
+\draw[dep] (dp) -- (pcc); \draw[dep] (pb) -- (dp); \draw[dep] (cal.north west) -- (pcc.south east);
+\draw[dep] (pcc.east) -- (nm.west); \draw[dep] (pcc.east) -- (lp.west);
+\draw[own] (dp.east) -- (sa.west); \draw[dep] (exe.west) -- (sa.east);
+\draw[dep] (host.west) -- (nm.east); \draw[dep] (host.south west) -- (dp.north east);
+\draw[own] (host) -- (exe); \draw[dep] (gen) -- (exe); \draw[dep] (exe.south east) to[bend left=40] (wk.north east);
+\end{tikzpicture}
+\vspace{10pt}
+\caption{Principal classes. Blue: planning plane; orange: execution plane; yellow: shared data
+classes. Dashed arrows are ``uses'', solid arrows ``creates''.}
+\label{fig:classes}
+\end{figure}
+
+\paragraph*{Design alternatives considered.} Table~\ref{tab:alternatives} records the main
+decisions of the architecture and the alternatives that were rejected.
+
+\begin{table}[!htb]
+\centering
+\caption{Architectural decisions and rejected alternatives.}
+\label{tab:alternatives}
+\small
+\begin{tabular}{p{2.7cm}p{3.6cm}p{3.4cm}p{4.2cm}}
+\toprule
+\textbf{Decision} & \textbf{Chosen} & \textbf{Alternative} & \textbf{Reason}\\
+\midrule
+Granularity of the partition & whole decoder blocks, one contiguous segment per node & splitting inside a block; several segments per node & one tensor per cut; per-node memory check stays exact; simple failure model\\
+Role assignment & one application, role chosen at run time & separate host and worker programs & a single installer; any machine can become the host\\
+Planner location & centralised on the host & negotiated between peers & small trusted cluster; a global optimum needs global information\\
+Execution topology & star through the host & relay from worker to worker & per-stage observation and error attribution; works with tunnelled workers (cost: one extra hop per cut)\\
+State of a generation & KV cache on the stage that owns the layers & cache shipped with the activation & keeps decode messages at one position\\
+Trust model & private CA per cluster, mutual TLS & shared pre-distributed certificate; plain token on the tensor channel & no secret in the repository; membership equals holding a certificate\\
+Persistence & JSON files per machine & embedded database & little state, single writer, human-readable\\
+Web client & static single page, no build step & framework with a build pipeline & nothing to compile on the user's machine\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsubsection{Interface and data formats (common)}
+\label{sec:ui-design}
+
+\paragraph*{Screens.} The web client has one page with three modes, chosen so that each actor of
+Section~\ref{sec:requirements} finds everything for one task on one screen
+(Table~\ref{tab:screens}). Dialogs cover the tasks that are rare or need focus: installed models,
+update, remote connection, hardware details of a node, and the prefill/decode breakdown of the
+benchmark.
+
+\begin{table}[!htb]
+\centering
+\caption{Screens of the dashboard and the use cases they serve.}
+\label{tab:screens}
+\small
+\begin{tabular}{p{2.5cm}p{8.4cm}p{3.2cm}}
+\toprule
+\textbf{Mode} & \textbf{Cards} & \textbf{Use cases}\\
+\midrule
+Host & engine bar; shared chat; live pipeline map; model and partition strategy; swarm topology with layer allocation; hardware rating & UC-01, UC-03, UC-05\\
+Worker & shared chat; connection to host and invitation banner (accept / reject, auto-accept); local hardware; connection history; hardware rating & UC-01, UC-02, UC-04, UC-05\\
+Manage Fleet & tokens and cluster name; external providers; node table (alias, enable, ping, delete); remote connection dialog & UC-06, UC-07\\
+Dialogs & installed models; update; node details; prefill/decode analysis & UC-08\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph*{API conventions.} All control operations are JSON over HTTP under the prefix
+\code{/api}; request bodies are typed models validated by the framework. Long-running operations
+return immediately and expose progress through a status route that the client polls (engine
+state, model loading, download progress). Token streams and the tunnel use streaming responses.
+Errors that the operator can act on (infeasible plan, missing token, model not allowed) are
+returned with HTTP status 400 or 403 and a message written for the operator, not a stack trace.
+
+\paragraph*{Plan provenance.} Because a plan is only meaningful together with the assumptions under
+which it was computed, the host stores with every plan a provenance record that the dashboard and
+the measurement harness can read (Listing~\ref{lst:planinfo}).
+
+\begin{lstlisting}[style=plain, caption={Provenance record stored with a plan (values of a Qwen2.5-7B plan with the default configuration; abridged).}, label={lst:planinfo}]
+{
+  "model_name": "Qwen/Qwen2.5-7B-Instruct",
+  "partition_mode": "auto",
+  "solver": "subset_dp",
+  "planning_config": {"prompt_len": 512, "max_new_tokens": 1024, "batch_size": 1,
+                      "concurrency": 1, "phase": "prefill", "objective": "sum",
+                      "num_microbatches": 1, "alpha": 0.9, "max_subset_nodes": 12,
+                      "effective_max_seq_len": 1536},
+  "architecture": {"num_layers": 28, "hidden_size": 3584, "intermediate_size": 18944,
+                   "num_heads": 28, "num_kv_heads": 4, "dtype_bytes": 2.0},
+  "calibrated": true,
+  "calibration_source": "data/calibration_dataset_v1.json",
+  "objective_scored": "sum",
+  "predicted_objective_ms": ...,
+  "nodes_used": [...]
+}
+\end{lstlisting}
+
+\paragraph*{Calibration sample.} A calibration sample is a flat record; Listing~\ref{lst:sample}
+shows one of the six samples of the frozen dataset. The fields \code{node\_id} and
+\code{node\_estimated\_tflops} are added when samples are derived from cluster measurements, which
+is what enables per-node factors.
+
+\begin{lstlisting}[style=plain, caption={One sample of the frozen calibration dataset (abridged).}, label={lst:sample}]
+{"model_name": "Qwen2.5-1.5B", "prompt_len": 512, "batch_size": 1, "num_layers": 1,
+ "device_type": "cuda", "dtype": "float16",
+ "t_compute_pre_ms": 2.932, "peak_vram_mb": 136.01,
+ "t_sync_ms": 0.008, "t_d2h_ms": 0.399, "t_encode_ms": 0.794,
+ "t_decode_ms": 0.798, "t_h2d_ms": 0.249, "t_comm_staging_total_ms": 2.248,
+ "activation_tensor_shape": [1, 512, 1536], "activation_size_mb": 1.5}
+\end{lstlisting}
+
+\subsubsection{Design of the cost model (individual: \SOne)}
+\label{sec:costmodel}
+
+\paragraph*{Notation.} A model has layers $0..L{-}1$; layer $\ell$ has weight size $w_\ell$ (MB)
+and per-token work $f_\ell$ (Equation~\ref{eq:flops}). A fleet has nodes $v \in V$, $|V| = K$, with
+estimated speed $\phi_v$ (TFLOP/s), available accelerator memory $M^{\text{avail}}_v$ and device
+type $\text{dev}(v)$. A link $(u,v)$ has round-trip time $\text{RTT}_{uv}$ and bandwidth
+$\text{BW}_{uv}$. The workload is described by the prompt length $S$, the reserved context
+$S_{\max}$ (prompt plus tokens to generate), the batch size $B$, the number of concurrent sessions
+$C$ and the bytes per element $b$ (2 for half precision). A \emph{plan} $P$ is a sequence of
+stages $(a_1,b_1,v_1), \dots, (a_m,b_m,v_m)$ with $a_1 = 0$, $b_m = L{-}1$, $a_{s+1} = b_s + 1$ and
+pairwise distinct nodes.
+
+\paragraph*{Compute time.} For the prefill phase, a segment $[a..b]$ of $n = b-a+1$ layers on node
+$v$ costs
+\begin{equation}
+  c^{\text{pre}}(a,b,v) = \gamma_v \cdot
+  \frac{S B \sum_{\ell=a}^{b} f_\ell \;+\; 2\,n\,B\,h\,S^2 d_h}{10^{12}\,\phi_v}\ \text{seconds},
+  \label{eq:compute}
+\end{equation}
+the first term being the projections of Equation~\eqref{eq:flops} and the second the quadratic
+attention-score work. $\gamma_v$ is the calibration factor of the node (1 when uncalibrated). For
+one decode step the model is memory-bandwidth bound: all weights of the segment are read once per
+token, so
+\begin{equation}
+  c^{\text{dec}}(a,b,v) = \gamma_v \left( \frac{\sum_{\ell=a}^{b} w_\ell / 1024}{\beta_v}
+  + \frac{B \sum_{\ell=a}^{b} f_\ell}{10^{12}\,\phi_v} \right),
+\end{equation}
+with a nominal memory bandwidth $\beta_v$ of 50\,GB/s for nodes with an accelerator and 25\,GB/s
+otherwise.
+
+\paragraph*{Communication time: six terms.} An activation leaving node $u$ for node $v$ is not
+simply ``bytes divided by bandwidth''. Before it reaches the wire the sender must wait for the
+accelerator to finish (\emph{sync}), copy the tensor from device memory to host memory
+(\emph{D2H}) and serialise and checksum it (\emph{encode}); after the wire the receiver verifies and
+deserialises it (\emph{decode}) and copies it to its accelerator (\emph{H2D}):
+\begin{equation}
+  w(p,u,v) = \underbrace{T_{\text{sync}} + T_{\text{D2H}} + T_{\text{enc}}}_{\text{sender } u}
+  + \underbrace{\frac{\text{RTT}_{uv}}{2} + \frac{8\,\Pi}{\text{BW}_{uv}}}_{T_{\text{net}}}
+  + \underbrace{T_{\text{dec}} + T_{\text{H2D}}}_{\text{receiver } v},
+  \qquad \Pi = B \cdot S_{\text{act}} \cdot H \cdot b .
+  \label{eq:comm}
+\end{equation}
+The payload $\Pi$ depends on the phase: $S_{\text{act}} = S$ during prefill and $S_{\text{act}} =
+1$ during decode. This dependence is essential. An early version of the model used a single
+position for both phases and underestimated the prefill payload of a 512-token prompt by a factor
+of 512, which made every plan look insensitive to the network. Each of the five staging terms is
+modelled as an affine function of the payload in MB, $T = \text{intercept} + \text{slope}\cdot
+\Pi_{\text{MB}}$, fitted \emph{per device type}; sender-side terms use the device type of $u$,
+receiver-side terms that of $v$, and device-copy terms vanish for a node without an accelerator.
+Without calibration data a default of 0.5\,ms/MB in total is split over the terms. Transfers
+between two stages on the same node cost nothing.
+
+
+\paragraph*{Worked example: what a cut costs.} Table~\ref{tab:commexample} evaluates
+Equation~\eqref{eq:comm} with the calibrated staging terms for the activation of Qwen2.5-7B between
+two CUDA nodes. Two regimes are visible. During prefill the payload is megabytes and the wire time
+$8\Pi/\text{BW}$ dominates: 3.5\,MB take 29\,ms on a gigabit LAN but 294\,ms on 100\,Mbit/s Wi-Fi,
+more than the compute time of a whole 20-layer stage on the fastest node (255\,ms), so on Wi-Fi a
+cut is expensive and the planner avoids unnecessary ones. During decode the payload is 7\,kB and
+the cost is essentially the latency term $\text{RTT}/2$; staging is negligible. The staging terms
+(4.8\,ms at 3.5\,MB) matter only relative to a fast link, where they add about 16\% to the wire time.
+
+\begin{table}[!htb]
+\centering
+\caption{Predicted cost of one activation transfer for Qwen2.5-7B between two CUDA nodes
+(calibrated model, times in ms).}
+\label{tab:commexample}
+\small
+\begin{tabular}{llrrrrr}
+\toprule
+\textbf{Phase} & \textbf{Link} & \textbf{Payload} & \textbf{RTT/2} & \textbf{Wire} & \textbf{Staging} & \textbf{Total}\\
+\midrule
+Prefill, $S = 512$ & LAN, 1 Gbit/s, 1 ms & 3.5 MB & 0.5 & 29.4 & 4.8 & 34.6\\
+Prefill, $S = 512$ & Wi-Fi, 100 Mbit/s, 5 ms & 3.5 MB & 2.5 & 293.6 & 4.8 & 300.9\\
+Prefill, $S = 4096$ & LAN, 1 Gbit/s, 1 ms & 28 MB & 0.5 & 234.9 & 37.9 & 273.2\\
+Prefill, $S = 4096$ & Wi-Fi, 100 Mbit/s, 5 ms & 28 MB & 2.5 & 2\,348.8 & 37.9 & 2\,389.2\\
+Decode, one token & LAN, 1 Gbit/s, 1 ms & 7 kB & 0.5 & 0.06 & 0.06 & 0.6\\
+Decode, one token & Wi-Fi, 100 Mbit/s, 5 ms & 7 kB & 2.5 & 0.57 & 0.06 & 3.1\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\paragraph*{Memory: seven terms.} The footprint of a stage is
+\begin{equation}
+  M(a,b,v) = M_{\text{w}} + M_{\text{kv}} + M_{\text{act}} + M_{\text{ws}} + M_{\text{tr}}
+           + M_{\text{rt}} + M_{\text{alloc}} ,
+  \label{eq:memory}
+\end{equation}
+with the terms defined in Table~\ref{tab:memterms}. A stage is \emph{feasible} when
+\begin{equation}
+  \gamma^{\text{mem}} \cdot M(a,b,v) \;\le\; \alpha \cdot M^{\text{usable}}_v, \qquad
+  \gamma^{\text{mem}} = \max(\hat\gamma^{\text{mem}}, 1),
+  \label{eq:feasible}
+\end{equation}
+where $\alpha$ is the safety factor (default 0.90) and $M^{\text{usable}}_v$ is the available
+accelerator memory minus optional operating-system and runtime reserves. The clamp on
+$\gamma^{\text{mem}}$ encodes requirement NFR-04: a fitted factor below one would declare feasible
+some plans that the analytic model rejects, on the evidence of a handful of single-layer
+measurements, so calibration is allowed to tighten the constraint but never to loosen it.
+Infeasibility is folded into the cost by defining $c(a,b,v) = +\infty$ for an infeasible stage,
+which lets the solvers treat memory and latency uniformly.
+
+\begin{table}[!htb]
+\centering
+\caption{Terms of the stage-memory model (Equation~\ref{eq:memory}); $n$ is the number of layers of
+the stage.}
+\label{tab:memterms}
+\small
+\begin{tabular}{p{2.6cm}p{6.5cm}p{5.1cm}}
+\toprule
+\textbf{Term} & \textbf{Formula} & \textbf{Remark}\\
+\midrule
+Weights $M_{\text{w}}$ & $\sum_{\ell=a}^{b} w_\ell$ & prefix-sum difference\\
+KV cache $M_{\text{kv}}$ & $2\,n\,C\,h_{kv}\,d_h\,S_{\max}\,B\,b$ & GQA-aware; reserved for the whole planned context\\
+Activations $M_{\text{act}}$ & $\max(M_{\text{mlp}}, M_{\text{attn}}) + B S H b$, with $M_{\text{mlp}} = B S (2I + H) b$, $M_{\text{attn}} = B S (3H + 2 h_{kv} d_h) b$ & peak of one layer plus the residual stream; attention scratch assumes a memory-efficient kernel\\
+Workspace $M_{\text{ws}}$ & 32 / 16 / 8 MB (CUDA / MPS / CPU) & back-end scratch space\\
+Transport $M_{\text{tr}}$ & $0$, $1$ or $2$ buffers of $B S H b$ & single stage, first or last stage, middle stage\\
+Runtime $M_{\text{rt}}$ & 300 / 150 / 50 MB (CUDA / MPS / CPU), at most 10\% of available memory on small devices & driver context and framework libraries\\
+Allocator $M_{\text{alloc}}$ & $0.05 \cdot (M_{\text{w}} + M_{\text{kv}} + M_{\text{act}} + M_{\text{ws}} + M_{\text{tr}})$ & fragmentation of the caching allocator\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph*{Monotonicity.} For a fixed first layer $a$, $M(a,b,v)$ is non-decreasing in $b$:
+weights and KV cache accumulate, and the other terms do not depend on $b$. Hence if $[a..b]$ does
+not fit on $v$, no longer segment starting at $a$ fits either. All solvers exploit this to stop
+scanning early.
+
+\paragraph*{Objectives.} Let $t_s = w_{\text{in}}(s) + c(s)$ be the time of stage $s$: its compute
+time plus the transfer of its \emph{incoming} activation. Charging the transfer to the receiving
+stage models the behaviour of the transport, which receives completely before computing. The three
+objectives are
+\begin{equation}
+  T_{\text{sum}}(P) = \sum_s t_s, \qquad T_{\text{max}}(P) = \max_s t_s, \qquad
+  T_G(P) = \sum_s t_s + (G-1)\max_s t_s .
+  \label{eq:objectives}
+\end{equation}
+$T_{\text{sum}}$ with prefill costs is the predicted time to first token of one request and is the
+default; $T_{\text{max}}$ is the steady-state period of a saturated pipeline; $T_G$ is the makespan
+of $G$ micro-batches (Equation~\ref{eq:makespan}).
+
+\paragraph*{Worked example: a complete plan.} Table~\ref{tab:planexample} decomposes the plan chosen
+for Qwen2.5-7B with the long context on the LAN. The fast node takes as many layers as its memory
+allows (17 layers at 99\% of its ceiling), the MacBook takes four, and the 6\,GB card the last
+seven. The two transfers of 28\,MB cost 271\,ms each, 10\% of the total; the rest is compute.
+
+\begin{table}[!htb]
+\centering
+\caption{Decomposition of the plan for Qwen2.5-7B, LAN, long context (model-based).}
+\label{tab:planexample}
+\small
+\begin{tabular}{lcrrrr}
+\toprule
+\textbf{Node} & \textbf{Layers} & \textbf{Compute (ms)} & \textbf{Incoming transfer (ms)} & \textbf{Stage time (ms)} & \textbf{Memory (MB)}\\
+\midrule
+rtx3060\_12g & 0..16 & 1\,825.8 & -- & 1\,825.8 & 9\,809\\
+m2\_16g & 17..20 & 1\,551.3 & 271.1 & 1\,822.4 & 2\,731\\
+rtx2060\_6g & 21..27 & 1\,503.6 & 271.5 & 1\,775.1 & 4\,470\\
+\midrule
+\textbf{Total} & 28 layers & 4\,880.8 & 542.6 & \textbf{5\,423.3} & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Design of the partition solvers (individual: \SOne)}
+\label{sec:solver-design}
+
+\paragraph*{Problem.} Find
+$P^\star = \arg\min_P T(P)$ over all plans $P$ whose stages are feasible.
+The search space is the product of ordered selections of distinct nodes and compositions of $L$
+layers into as many contiguous segments.
+
+\paragraph*{Fixed-order dynamic program (baseline).} If stage $s$ must run on the $s$-th node of a
+given list, let $D_s[i]$ be the minimum cost of running layers $0..i$ on the first $s{+}1$ nodes:
+\begin{equation}
+  D_0[i] = c(0,i,v_0), \qquad
+  D_s[i] = \min_{1 \le k \le i} \; D_{s-1}[k-1] + w(k{-}1, v_{s-1}, v_s) + c(k,i,v_s),
+\end{equation}
+and the answer is $\min_s D_s[L-1]$, i.e.\ the plan may stop early and leave the tail of the list
+unused. With $O(1)$ cost queries this takes $O(KL^2)$ time. Its weakness is structural: it can
+drop nodes only from the end of the list, and every used node must take at least one layer, so a
+slow node at the front of the list is forced into the pipeline.
+
+\paragraph*{Subset dynamic program (Orchest's planner).} We make the node assignment a decision
+variable. Let $D[\mathcal{S}][v][i]$ be the minimum cost of running layers $0..i$ using
+\emph{exactly} the node set $\mathcal{S}$, with $v \in \mathcal{S}$ running the last stage:
+\begin{align}
+  D[\{v\}][v][i] &= c(0,i,v), \label{eq:subset-base}\\
+  D[\mathcal{S}\cup\{u\}][u][j] &= \min_{v \in \mathcal{S},\; i < j}\;
+     D[\mathcal{S}][v][i] \;\oplus\; \bigl(w(i,v,u) + c(i{+}1,j,u)\bigr), \qquad u \notin \mathcal{S},
+     \label{eq:subset-trans}\\
+  T^\star &= \min_{\mathcal{S} \subseteq V,\; v \in \mathcal{S}} D[\mathcal{S}][v][L-1], \label{eq:subset-ans}
+\end{align}
+where $\oplus$ is $+$ for the sum objective and $\max$ for the bottleneck objective. Three
+properties of this formulation matter.
+
+\begin{enumerate}
+  \item \textbf{Optimal substructure.} The cost added by a new stage depends on the past only
+        through the previous node $v$ (sender of the transfer), the last placed layer $i$ and the
+        set $\mathcal{S}$ (which nodes are no longer available). Both $+$ and $\max$ are monotone
+        in their first argument, so a suboptimal prefix can never be part of an optimal plan.
+  \item \textbf{The guard $u \notin \mathcal{S}$ is a correctness condition.} Feasibility is
+        tested per segment. If a node were allowed to hold two segments, each could pass the test
+        while their sum exceeded the node's memory. An earlier native solver of the project,
+        formulated over (layer, node) without the set, had exactly this defect and could return
+        node-reusing plans that would run out of memory; the subset formulation removes it by
+        construction.
+  \item \textbf{Skipping is free.} A node that should not be used is simply not in $\mathcal{S}$;
+        there is no prefix restriction as in the fixed-order program.
+\end{enumerate}
+
+\noindent Masks are processed in increasing numeric order, which is a topological order of the
+state graph because $\mathcal{S} \cup \{u\}$ is numerically larger than $\mathcal{S}$.
+Algorithm~\ref{alg:subset} gives the procedure.
+
+\begin{algorithm}[ht]
+\caption{Subset dynamic program over node sets (sum or bottleneck objective, optional stage cap $\tau$)}
+\label{alg:subset}
+\KwIn{stage costs $C[v][a][b]$ ($+\infty$ if infeasible), link costs $W[p][u][v]$, $L$, $K$, operator $\oplus$, cap $\tau$ (default $+\infty$)}
+\KwOut{optimal value and plan}
+$D[\cdot][\cdot][\cdot] \leftarrow +\infty$\;
+\For{$v \leftarrow 0$ \KwTo $K-1$}{
+  \For{$i \leftarrow 0$ \KwTo $L-1$}{
+    \lIf{$C[v][0][i] = +\infty$ \textbf{or} $C[v][0][i] > \tau$}{\textbf{break} \tcp*[f]{monotone in $i$}}
+    $D[\{v\}][v][i] \leftarrow C[v][0][i]$\;
+  }
+}
+\For{$\mathcal{S} \leftarrow 1$ \KwTo $2^K - 1$ (as bit masks)}{
+  \ForEach{$v \in \mathcal{S}$, $i \in 0..L-2$ with $D[\mathcal{S}][v][i] < +\infty$}{
+    \ForEach{$u \notin \mathcal{S}$ with $W[i][v][u] \le \tau$}{
+      \For{$j \leftarrow i+1$ \KwTo $L-1$}{
+        $t \leftarrow W[i][v][u] + C[u][i{+}1][j]$\;
+        \lIf{$t = +\infty$ \textbf{or} $t > \tau$}{\textbf{break}}
+        $D[\mathcal{S}\cup\{u\}][u][j] \leftarrow \min\bigl(D[\mathcal{S}\cup\{u\}][u][j],\; D[\mathcal{S}][v][i] \oplus t\bigr)$, remembering $(v,i)$ as parent\;
+      }
+    }
+  }
+}
+\Return{$\min_{\mathcal{S},v} D[\mathcal{S}][v][L-1]$ and the plan obtained by following parents}\;
+\end{algorithm}
+
+
+\paragraph*{A worked example.} Consider $L = 4$ layers and three nodes $A$, $B$, $C$ given in this
+discovery order. Node $A$ is slow (30\,ms per layer) and can hold at most two layers; $B$ is fast
+(10\,ms per layer) and can hold three; $C$ is medium (15\,ms per layer) and can hold four. Every
+transfer costs 5\,ms. The best plans are listed in Table~\ref{tab:toy}. The fixed-order program
+must start on $A$ and gives $A[0], B[1..3]$ at 65\,ms (it may drop $C$ from the tail but cannot
+skip $A$). The subset program is free to choose the set and the order: the single node $C$ gives
+60\,ms, and the pair $B[0..2], C[3]$ gives $30 + 5 + 15 = 50$\,ms, which is optimal. In the table of
+the dynamic program this optimum is reached through the state $D[\{B\}][B][2] = 30$ followed by the
+transition to $D[\{B,C\}][C][3] = 30 + (5 + 15) = 50$; the state $D[\{A,B\}][B][3] = 65$ exists as
+well but is never extended and loses in the final minimum.
+
+\begin{table}[!htb]
+\centering
+\caption{Candidate plans of the worked example (times in ms).}
+\label{tab:toy}
+\small
+\begin{tabular}{llrl}
+\toprule
+\textbf{Plan} & \textbf{Stage times} & \textbf{Sum} & \textbf{Reachable by}\\
+\midrule
+$A[0..1],\ B[2..3]$ & $60,\ 5{+}20$ & 85 & fixed order, subset\\
+$A[0],\ B[1..3]$ & $30,\ 5{+}30$ & 65 & fixed order (its optimum), subset\\
+$C[0..3]$ & $60$ & 60 & subset only\\
+$B[0..2],\ C[3]$ & $30,\ 5{+}15$ & \textbf{50} & subset only (optimum)\\
+$C[0],\ B[1..3]$ & $15,\ 5{+}30$ & \textbf{50} & subset only (optimum, tie)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph*{Complexity.} There are $2^K K L$ states and each has at most $K L$ outgoing relaxations,
+giving $O(2^K K^2 L^2)$ time and $O(2^K K L)$ memory. This is the same order as the solvers of the
+related work, and it is practical exactly in the regime of the project: for $K = 8$ nodes and $L =
+48$ layers the table has about $10^5$ states. The number that matters more in practice is the
+number of \emph{cost-model evaluations}, because one evaluation computes a seven-term footprint and
+a compute time. A naive implementation would evaluate the model inside the innermost loop,
+$O(2^K K^2 L^2)$ times. We instead precompute two tables, $C$ of size $K L^2$ and $W$ of size $L
+K^2$, so that the model is evaluated $O(K L^2 + L K^2)$ times (fewer with the monotone early stop)
+and the inner loop of Algorithm~\ref{alg:subset} is pure arithmetic on flat arrays. Each evaluation
+itself is $O(1)$ thanks to prefix sums of $w_\ell$ and $f_\ell$. A guard refuses fleets larger than
+a configurable limit (12 by default) instead of silently consuming gigabytes.
+
+\paragraph*{Exact solution of the micro-batch objective.} $T_G$ is neither additive nor a pure
+maximum, so Algorithm~\ref{alg:subset} does not apply directly. We solve it exactly by
+\emph{threshold enumeration}. For a cap $\tau$ let
+\[
+   \Sigma(\tau) = \min\{\, T_{\text{sum}}(P) : T_{\max}(P) \le \tau \,\},
+\]
+which Algorithm~\ref{alg:subset} computes with the sum operator and stage cap $\tau$. Let $P^\star$
+be optimal for $T_G$ and $m^\star = T_{\max}(P^\star)$. The capped program at $\tau = m^\star$
+returns a plan $P$ with $T_{\text{sum}}(P) \le T_{\text{sum}}(P^\star)$ and $T_{\max}(P) \le
+m^\star$, hence $T_G(P) \le T_G(P^\star)$: $P$ is optimal as well. Since $m^\star$ is the time of
+some stage, it belongs to the finite set of achievable stage times
+$\{C[v][0][b]\} \cup \{W[a{-}1][u][v] + C[v][a][b]\}$, and trying every candidate is exact. Two
+bounds keep the enumeration short: candidates below the bottleneck optimum $\tau_{\text{lo}}$ are
+infeasible, and, scanning candidates in increasing order, the search stops as soon as
+$\Sigma(+\infty) + (G-1)\,\tau \ge$ the best value found, because no larger cap can do better. Each
+candidate costs one run of Algorithm~\ref{alg:subset}. The sum-optimal and bottleneck-optimal plans
+are evaluated first as initial incumbents; for $G = 1$ the procedure returns the sum optimum
+immediately.
+
+\paragraph*{Verification by design.} Three independent references exist in the code base so that
+the solver is never checked only against itself: (i) an \emph{exhaustive oracle} that enumerates
+every non-decreasing cut vector for a given node order, and a permutation oracle that repeats it
+for all $K!$ orders; (ii) a brute-force enumeration of all ordered subsets and compositions on
+precomputed tables, used for the micro-batch objective; (iii) a discrete-event simulation of the
+flow shop, used to confirm Equation~\eqref{eq:makespan} itself. Section~\ref{sec:test-partA}
+reports the corresponding tests.
+
+\paragraph*{One evaluator for all methods.} Every plan, whatever produced it, is re-scored by a
+single function that applies Equations~\eqref{eq:compute}--\eqref{eq:feasible} and the chosen
+objective. Differences between methods then come from the plans and not from different
+bookkeeping. A plan with an infeasible stage is reported as \emph{infeasible} rather than assigned
+a placeholder cost. This rule came out of a review in which our early comparison mixed two cost
+definitions; it is now enforced structurally, since the host itself scores the deployed plan with
+the same evaluator.
+
+\subsubsection{Design of the runtime protocol (individual: \STwo)}
+\label{sec:runtime-design}
+
+\paragraph*{Messages.} Stages communicate by request/response exchanges of \emph{tensor packets}.
+A packet has a fixed 18-byte header followed by a JSON metadata block and an optional serialised
+tensor (Figure~\ref{fig:packet}). The header carries the magic bytes \code{ORCH}, the message type,
+the lengths of the two variable parts and a CRC-32 of the body. Table~\ref{tab:msgtypes} lists the
+message types.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize, f/.style={draw, minimum height=8mm, align=center, inner sep=1pt}]
+\node[f, minimum width=16mm, fill=gray!15] (m) at (0,0) {magic\\ \texttt{ORCH}};
+\node[f, minimum width=14mm, fill=gray!15, right=0pt of m] (t) {type\\ uint16};
+\node[f, minimum width=19mm, fill=gray!15, right=0pt of t] (hl) {meta length\\ uint32};
+\node[f, minimum width=20mm, fill=gray!15, right=0pt of hl] (tl) {tensor length\\ uint32};
+\node[f, minimum width=17mm, fill=gray!15, right=0pt of tl] (crc) {CRC-32\\ uint32};
+\node[f, minimum width=27mm, fill=blue!7, right=0pt of crc] (meta) {metadata\\ (JSON, UTF-8)};
+\node[f, minimum width=36mm, fill=orange!10, right=0pt of meta] (ten) {tensor bytes (optional;\\ 12-byte nonce + AES-GCM if keyed)};
+\draw[decorate, decoration={brace, amplitude=4pt, mirror}] ($(m.south west)+(0,-1.5mm)$) -- node[below=4pt]{header, 18 bytes, network byte order} ($(crc.south east)+(0,-1.5mm)$);
+\draw[decorate, decoration={brace, amplitude=4pt, mirror}] ($(meta.south west)+(0,-1.5mm)$) -- node[below=4pt]{body, covered by the CRC} ($(ten.south east)+(0,-1.5mm)$);
+\end{tikzpicture}
+\vspace{6pt}
+\caption{Layout of a tensor packet.}
+\label{fig:packet}
+\end{figure}
+
+\begin{table}[!htb]
+\centering
+\caption{Message types of the tensor protocol.}
+\label{tab:msgtypes}
+\small
+\begin{tabular}{p{3.3cm}p{2.3cm}p{8.6cm}}
+\toprule
+\textbf{Type} & \textbf{Direction} & \textbf{Purpose and reply}\\
+\midrule
+\code{DISPATCH\_SLICE} & host $\to$ worker & assign a layer range of a model; acknowledged, loading continues in the background\\
+\code{STAGE\_STATUS} & host $\to$ worker & query loaded layer range, load error and download progress\\
+\code{FORWARD\_TENSOR} & host $\to$ stage & run the stage on the tensor; the reply carries the output tensor and a trace (compute time, peak memory, device)\\
+\code{RELEASE\_SESSION} & host $\to$ stage & drop the KV cache of a session\\
+\code{PING} & host $\to$ worker & liveness and latency probe\\
+\code{ACK} & reply & status \code{OK} or \code{ERROR} with a message\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph*{Topology of an inference step.} The host drives the pipeline as a \emph{star}: it sends
+the activation to stage $s$, receives the output, and sends it to stage $s{+}1$. A relay design in
+which each worker forwards directly to the next would save one hop per cut, and the dispatch
+message already tells each worker the address of its successor to prepare for it, but the star has
+three properties that we valued more at this stage: the host observes the output and the timing of
+every stage (needed for traces, calibration and error attribution), a failure is localised to one
+exchange, and only the host needs connectivity to every worker, which is what makes tunnelled
+workers possible.
+
+\paragraph*{Distributed KV cache.} Each stage owns a store that maps a session id to the cache of
+its layers. The host is the only party that knows the conversation, so it sends with every request
+the number of positions it believes the stage has cached (\code{past\_len}) and a flag
+\code{reset\_cache} for the prefill request. The stage applies three rules before computing:
+a reset requires \code{past\_len} $= 0$; a non-reset request requires the session to exist; and the
+length of the stage's own cache must equal \code{past\_len}. Any violation is answered with an
+error and nothing is computed. This turns silent corruption into a visible failure in every
+situation we could think of: a worker restarted between two tokens, a session evicted because too
+many were active, or a request delivered twice. Stores are bounded (least-recently-used eviction)
+and thread-safe. Figure~\ref{fig:seq} shows prefill and one decode step.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >={Stealth[length=1.8mm]},
+  life/.style={draw, rounded corners=1.5pt, fill=gray!10, minimum width=24mm, minimum height=6mm}]
+\node[life] (u) at (0,0) {Dashboard / user};
+\node[life] (g) at (3.6,0) {Host: generator};
+\node[life] (s0) at (7.2,0) {Stage 0 (host, local)};
+\node[life] (s1) at (10.8,0) {Stage 1 (worker)};
+\foreach \n in {u,g,s0,s1} \draw[gray] (\n.south) -- ++(0,-8.3);
+\draw[->] (0,-0.8) -- node[above]{prompt} (3.6,-0.8);
+\node[align=left, anchor=west, fill=white, inner sep=1pt] at (3.7,-1.25) {tokenise; check planned context};
+\draw[->] (3.6,-1.9) -- node[above]{ids $[1,S]$, reset, past\_len 0} (7.2,-1.9);
+\node[anchor=west, fill=white, inner sep=1pt] at (7.3,-2.3) {embed + layers $0..a$; cache $S$};
+\draw[->] (7.2,-2.8) -- node[above]{hidden $[1,S,H]$} (3.6,-2.8);
+\draw[->] (3.6,-3.4) -- node[above, pos=0.72]{\code{FORWARD\_TENSOR}: hidden $[1,S,H]$, session, reset} (10.8,-3.4);
+\node[anchor=east, fill=white, inner sep=1pt] at (10.7,-3.8) {layers $a{+}1..L{-}1$, head; cache $S$};
+\draw[->] (10.8,-4.3) -- node[above, pos=0.3]{logits + trace} (3.6,-4.3);
+\node[anchor=west, fill=white, inner sep=1pt] at (3.7,-4.7) {sample token};
+\draw[->] (3.6,-5.1) -- node[above]{text} (0,-5.1);
+\draw[dashed] (-1.2,-5.45) -- (12.2,-5.45) node[pos=0.03, below, font=\tiny]{decode step};
+\draw[->] (3.6,-6.2) -- node[above]{id $[1,1]$, past\_len $S$} (7.2,-6.2);
+\draw[->] (7.2,-6.8) -- node[above]{hidden $[1,1,H]$} (3.6,-6.8);
+\draw[->] (3.6,-7.4) -- node[above, pos=0.72]{hidden $[1,1,H]$, session, past\_len $S$} (10.8,-7.4);
+\draw[->] (10.8,-8.0) -- node[above, pos=0.3]{logits $[1,1,\text{vocab}]$ + trace} (3.6,-8.0);
+\end{tikzpicture}
+\vspace{10pt}
+\caption{Prefill and one decode step for a two-stage plan. After prefill every request carries one
+position; each stage checks \code{past\_len} against its own cache before computing.}
+\label{fig:seq}
+\end{figure}
+
+
+\paragraph*{Planning and deployment sequence.} Figure~\ref{fig:deployseq} shows what happens between
+the operator pressing \emph{Apply Partition} and the engine reporting \emph{Running}. Planning is
+synchronous and fast; deployment is asynchronous because a worker may need minutes to download
+its shards. The host therefore separates three notions that an earlier version conflated: the
+\emph{current} plan (the last one computed), the \emph{deployed} plan (the last one whose
+dispatch messages were delivered) and \emph{readiness} (every stage reports the expected layer
+range). The engine waits for readiness by polling stage status and fails immediately when a stage
+reports a load error instead of waiting for a time-out.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >={Stealth[length=1.8mm]},
+  life/.style={draw, rounded corners=1.5pt, fill=gray!10, minimum width=25mm, minimum height=6mm}]
+\node[life] (o) at (0,0) {Operator (browser)};
+\node[life] (d) at (3.5,0) {Dashboard API};
+\node[life] (h) at (7.0,0) {Host orchestrator};
+\node[life] (w) at (10.6,0) {Worker};
+\foreach \n in {o,d,h,w} \draw[gray] (\n.south) -- ++(0,-7.6);
+\draw[->] (0,-0.8) -- node[above]{apply partition (model, mode)} (3.5,-0.8);
+\draw[->] (3.5,-1.4) -- node[above]{plan\_model\_slicing()} (7.0,-1.4);
+\node[anchor=west, fill=white, inner sep=1pt, align=left] at (7.1,-2.05) {topology, profiles, link matrices;\\ subset DP; re-score; store provenance};
+\draw[->] (7.0,-2.9) -- node[above]{\code{DISPATCH\_SLICE} (layers, next hop)} (10.6,-2.9);
+\node[anchor=east, fill=white, inner sep=1pt, align=right] at (10.5,-3.45) {allow-list check; accept;\\ background: download shards, load slice};
+\draw[->] (7.0,-4.1) -- node[above]{plan + predictions} (3.5,-4.1);
+\draw[->] (3.5,-4.5) -- node[above]{render pipeline map} (0,-4.5);
+\draw[->] (0,-5.2) -- node[above]{start engine} (3.5,-5.2);
+\draw[->] (3.5,-5.8) -- node[above]{deploy if needed; warm up} (7.0,-5.8);
+\draw[->] (7.0,-6.4) -- node[above]{\code{STAGE\_STATUS} (poll)} (10.6,-6.4);
+\draw[->] (10.6,-6.9) -- node[above]{loaded layers / progress / error} (7.0,-6.9);
+\draw[->] (7.0,-7.4) -- node[above, pos=0.25]{engine state: running} (0,-7.4);
+\end{tikzpicture}
+\vspace{10pt}
+\caption{Planning, deployment and engine start.}
+\label{fig:deployseq}
+\end{figure}
+
+\paragraph*{Worker life cycle.} A worker is a small state machine (Figure~\ref{fig:workerstates}): \emph{offline} $\to$
+\emph{idle} when started; \emph{idle} $\to$ \emph{invitation pending} when a dispatch arrives and
+manual approval is on; \emph{loading} after acceptance; \emph{ready} when the slice is on the
+device; \emph{busy} during a forward pass and back to \emph{ready}; \emph{rejected} after a
+refusal; and back to \emph{idle} with a stored error when loading fails. Two invariants hold in
+every state: a worker never serves an old slice while or after loading a new one (the old slice is
+dropped first), and KV caches never outlive the slice they were computed with.
+
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >={Stealth[length=1.8mm]},
+  st/.style={draw, rounded corners=6pt, minimum width=21mm, minimum height=7mm, fill=blue!5, align=center}]
+\node[st] (off) at (0,0) {offline};
+\node[st] (idle) at (3.0,0) {idle};
+\node[st] (pend) at (6.4,1.1) {invitation\\ pending};
+\node[st] (load) at (6.4,-1.1) {loading};
+\node[st] (ready) at (10.0,-1.1) {ready};
+\node[st] (busy) at (13.2,-1.1) {busy};
+\node[st] (rej) at (10.0,1.1) {rejected};
+\draw[->] (off) -- node[above]{start} (idle);
+\draw[->] (idle) -- node[above, sloped]{dispatch (manual)} (pend);
+\draw[->] (idle) -- node[below, sloped]{dispatch (auto)} (load);
+\draw[->] (pend) -- node[right]{accept} (load);
+\draw[->] (pend) -- node[above]{reject} (rej);
+\draw[->] (load) -- node[above]{slice on device} (ready);
+\draw[->] (ready) to[bend left=18] node[above]{forward} (busy);
+\draw[->] (busy) to[bend left=18] node[below]{done / error} (ready);
+\draw[->] (load) to[bend left=35] node[below, pos=0.55]{load error (stored)} (idle);
+\draw[->] (ready) to[bend left=28] node[below, pos=0.4]{new dispatch: drop slice and caches} (load);
+\end{tikzpicture}
+\vspace{10pt}
+\caption{Life cycle of a worker.}
+\label{fig:workerstates}
+\end{figure}
+
+\paragraph*{Connection management.} Opening a TCP connection and completing a TLS handshake for
+every decode step would dominate the per-token latency. The client therefore keeps idle
+connections per peer and reuses them; the server keeps a connection open for any number of
+exchanges. Two rules make reuse safe. First, a pooled connection that turns out to be dead (the
+peer restarted or closed it while idle) is replaced and the request is sent once more, but only if
+\emph{no byte of a response} had arrived. Second, a time-out is never retried, because the peer
+may still be working on the request. If the peer did process a request whose response was lost,
+the repeated request is rejected by the \code{past\_len} rule above instead of being computed
+twice. The cache protocol and the transport thus cooperate to give at-most-once execution of
+state-changing requests.
+
+\paragraph*{Tunnelled workers.} A worker that cannot accept connections advertises the address
+\code{tunnel://<node id>}. The transport client recognises the scheme and hands the already framed
+packet to a tunnel registry, which writes it, prefixed by a 20-byte frame header (16-byte request id
+and payload length), into the worker's open HTTP stream and waits for the reply that the worker
+posts back under the same request id. Above the transport nothing changes: the executor treats a
+tunnelled stage like any other remote stage.
+
+\subsubsection{Security design (individual: \STwo)}
+\label{sec:security-design}
+
+\paragraph*{Assets and adversary.} The assets are the activations in transit (from which prompts
+can be partially reconstructed), the compute and memory of the member machines, and the model
+files on their disks. The adversary we defend against is a machine on the same network that is
+not a member of the cluster: it can observe and inject traffic, speak the protocol and call the
+HTTP API. Members are trusted once enrolled.
+
+\paragraph*{Channels.} Table~\ref{tab:channels} lists how each channel is protected.
+
+\begin{table}[!htb]
+\centering
+\caption{Protection of each communication channel.}
+\label{tab:channels}
+\small
+\begin{tabular}{p{4.2cm}p{5.2cm}p{4.8cm}}
+\toprule
+\textbf{Channel} & \textbf{Protection} & \textbf{Credential}\\
+\midrule
+Tensor transport, raw TCP (default) and gRPC & mutual TLS; certificate required and verified on both sides & per-cluster CA; one EC P-256 certificate per machine\\
+Tensor transport, ZeroMQ (optional) & CurveZMQ encryption with server authentication & cluster-wide server key pair, per-machine client key pair\\
+Reverse tunnel & HTTPS of the public endpoint, token on every request & dashboard token\\
+Dashboard API from other machines & shared token in a request header, constant-time comparison & dashboard token ($\ge$ 16 characters)\\
+Dashboard API from the same machine & allowed without token, unless the request arrived through a proxy & --\\
+Discovery beacons & none (hardware metrics and addresses only) & --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph*{Per-cluster public-key infrastructure.} Every installation creates its own CA (valid ten
+years) and node certificate (valid two years) at first start; nothing secret is shipped. Each node
+has a single certificate with both server and client usage, because every node is a TLS server
+when it receives activations and a TLS client when it sends them. A machine becomes a member of
+another cluster by the enrolment flow of UC-02 (Figure~\ref{fig:enrol}). The host renews its own
+certificate 30 days before expiry and warns 90 days before the CA expires. Replaced credentials
+are moved to an archive folder, never deleted. There is no revocation list: removing a member
+means creating a new cluster and re-joining the others, which is acceptable for a handful of
+machines and is stated as a limitation.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >={Stealth[length=1.8mm]},
+  life/.style={draw, rounded corners=1.5pt, fill=gray!10, minimum width=34mm, minimum height=6mm}]
+\node[life] (w) at (0,0) {Worker};
+\node[life] (h) at (8.2,0) {Host dashboard (owns the CA key)};
+\draw[gray] (w.south) -- ++(0,-5.0); \draw[gray] (h.south) -- ++(0,-5.0);
+\node[anchor=west, fill=white, inner sep=1pt] at (0.1,-0.8) {keep or create node key (never leaves the worker)};
+\draw[->] (0,-1.6) -- node[above]{enrol: CSR (public key, node name) + token header} (8.2,-1.6);
+\node[anchor=east, fill=white, inner sep=1pt, align=right] at (8.1,-2.25) {check token; check CSR signature, key type and size;\\ sign with CA key; record serial};
+\draw[->] (8.2,-3.1) -- node[above]{CA certificate, node certificate, CA fingerprint} (0,-3.1);
+\node[anchor=west, fill=white, inner sep=1pt, align=left] at (0.1,-3.95) {verify: certificate matches own key, issued by returned CA,\\ CA fingerprint equals pinned value; install atomically; archive old CA};
+\draw[<->] (0,-4.9) -- node[above]{mutual TLS tensor connections now succeed} (8.2,-4.9);
+\end{tikzpicture}
+\vspace{10pt}
+\caption{Enrolment of a worker into a host's cluster.}
+\label{fig:enrol}
+\end{figure}
+
+\paragraph*{Fail closed.} The most important design rule of the transport is negative: if the
+certificate files are missing or unusable, the server does not start and the client does not
+connect. Plaintext operation exists only behind an explicit environment variable intended for
+local demonstrations. The rule exists because the first version of the transport fell back to
+plaintext when the handshake failed, which meant that a misconfigured cluster worked perfectly and
+was completely unprotected.
+
+\paragraph*{Residual risks.} We state them as part of the design rather than discover them later.
+(i) The dashboard token is the root of trust for enrolment: whoever holds it can join. (ii)
+Enrolment over plain HTTP on a LAN is trust-on-first-use; an active attacker present at that moment
+could substitute its own CA unless the fingerprint is pinned or compared by eye, and the token
+itself travels in clear text in that request. (iii) The CurveZMQ server key pair is shared by the
+cluster and delivered at enrolment, so the optional ZeroMQ transport is only as strong as the token
+and does not authenticate clients; the default mTLS transport has no shared secret. (iv) A
+compromised member exposes its key and the token. (v) Discovery beacons are unauthenticated and
+reveal hardware metrics; node names are hashed by default so that host names do not leak personal
+names.
+
+\paragraph*{What a worker is willing to do.} Independently of who asks, a worker loads only models
+whose repository id matches its allow-list (by default the two families offered by the dashboard),
+never enables execution of code shipped with a model unless an environment variable says so, and
+reads legacy pickle checkpoints in weights-only mode. Deleting a model is confined to paths
+strictly inside the model folders.

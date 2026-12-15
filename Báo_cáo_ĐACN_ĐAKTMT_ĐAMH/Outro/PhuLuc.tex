@@ -1,0 +1,229 @@
+\section{Appendix}
+\label{sec:appendix}
+
+\subsection{HTTP API of the Dashboard}
+\label{app:api}
+
+Table~\ref{tab:api} lists the 45 routes of the dashboard server. Requests to \code{/api/*} from another machine must carry the header \code{X-Orchest-Token}.
+
+\begin{longtable}{p{5.2cm}p{9.2cm}}
+\caption{Routes of the dashboard server, by group.}\label{tab:api}\\
+\toprule
+\textbf{Group} & \textbf{Routes (method and path)}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Group} & \textbf{Routes (method and path)}\\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+Pages & \raggedright \code{GET /favicon.ico}, \code{GET /}\tabularnewline\addlinespace
+Cluster, fleet and remote workers & \raggedright \code{GET /api/cluster}, \code{POST /api/node/update}, \code{POST /api/node/delete}, \code{POST /api/node/ping}, \code{POST /api/cluster/settings}, \code{POST /api/cluster/register}, \code{POST /api/cluster/heartbeat}, \code{POST /api/cluster/unregister}, \code{POST /api/cluster/add\_node}, \code{GET /api/cluster/remote\_info}\tabularnewline\addlinespace
+Credentials & \raggedright \code{GET /api/cluster/pki}, \code{POST /api/cluster/enroll}, \code{POST /api/cluster/join}\tabularnewline\addlinespace
+Tunnels & \raggedright \code{GET /api/tunnel/public/status}, \code{POST /api/tunnel/public/start}, \code{POST /api/tunnel/public/stop}, \code{GET /api/tunnel/stream/\{node\_id\}}, \code{POST /api/tunnel/reply/\{node\_id\}/\{req\_id\}}\tabularnewline\addlinespace
+Worker control & \raggedright \code{GET /api/worker/status}, \code{POST /api/worker/set\_host}, \code{POST /api/worker/toggle}, \code{POST /api/worker/respond\_request}, \code{POST /api/worker/clear\_history}\tabularnewline\addlinespace
+Partition, generation and chat & \raggedright \code{POST /api/partition}, \code{POST /api/generate}, \code{POST /api/generate/stop}, \code{GET /api/chat/messages}, \code{POST /api/chat/send}, \code{POST /api/chat/stop}, \code{POST /api/chat/clear}\tabularnewline\addlinespace
+Engine and benchmark & \raggedright \code{GET /api/benchmark/rating}, \code{POST /api/benchmark/refresh}, \code{GET /api/engine/status}, \code{POST /api/engine/toggle}\tabularnewline\addlinespace
+Models and cache & \raggedright \code{POST /api/cache/clean}, \code{GET /api/models/installed}, \code{GET /api/models/install\_progress}, \code{POST /api/models/delete}\tabularnewline\addlinespace
+System & \raggedright \code{GET /api/system/version}, \code{GET /api/system/update/check}, \code{POST /api/system/update/apply}, \code{GET /api/system/env\_tokens}, \code{POST /api/system/env\_tokens}\tabularnewline\addlinespace
+\end{longtable}
+
+\subsection{Configuration Variables}
+\label{app:env}
+
+\begin{longtable}{p{5.9cm}p{8.5cm}}
+\caption{Environment variables read by Orchest.}\label{tab:env}\\
+\toprule
+\textbf{Variable} & \textbf{Meaning}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Variable} & \textbf{Meaning}\\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\code{ORCHEST\_DASHBOARD\_TOKEN} & shared token (at least 16 characters) for remote API access, enrolment and tunnels\\
+\code{ORCHEST\_DASHBOARD\_HOST} & address the dashboard binds to (default: all interfaces; set to the loopback address for local-only use)\\
+\code{ORCHEST\_ALLOW\_INSECURE\_TRANSPORT} & set to 1 to permit plaintext transport when credentials are missing (local demonstrations only)\\
+\code{ORCHEST\_CERTS\_DIR} & credentials folder (default \code{OC/certs})\\
+\code{ORCHEST\_CA\_FINGERPRINT} & expected host CA fingerprint; a join is refused on mismatch\\
+\code{ORCHEST\_MODEL\_ALLOWLIST} & comma-separated patterns of model repositories a node may load (default: Qwen2.5 and Gemma 2 families)\\
+\code{ORCHEST\_TRUST\_REMOTE\_CODE} & set to 1 to allow code shipped with a model repository (off by default)\\
+\code{ORCHEST\_MODELS\_DIR} & folder for downloaded models (default \code{OC/models})\\
+\code{ORCHEST\_PLANNING\_CONFIG} & path of a JSON planning configuration for the host\\
+\code{ORCHEST\_MAX\_TENSOR\_MB} & largest tensor a transport server accepts (default 2048)\\
+\code{ORCHEST\_HOST\_URL} & dashboard URL of a remote host for a worker\\
+\code{ORCHEST\_ADVERTISE\_IP} & address a worker advertises to the host (cloud VMs, VPNs)\\
+\code{ORCHEST\_UPDATE\_URL} & alternative update manifest URL\\
+\code{ORCHEST\_GITHUB\_TOKEN} & token for reading releases of a private repository\\
+\code{ORCHEST\_ENV\_FILE} & alternative location of the local \code{.env} file\\
+\code{HF\_TOKEN} & Hugging Face access token for gated models\\
+\end{longtable}
+
+\subsection{Complete Results of the Baseline Benchmark}
+\label{app:scenarios}
+
+Table~\ref{tab:full} lists every method in every scenario of Section~\ref{sec:eval}, exactly as stored in \code{evaluation\_report.json}. All latencies are predicted by the calibrated cost model (model-based); ``infeasible'' means that at least one stage violates the memory constraint. Layer ranges are inclusive.
+
+{\footnotesize
+\begin{longtable}{p{3.9cm}rp{9.0cm}}
+\caption{Predicted prefill latency and plan of every method in every scenario.}\label{tab:full}\\
+\toprule
+\textbf{Method} & \textbf{Latency (ms)} & \textbf{Plan (node[layers])}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Method} & \textbf{Latency (ms)} & \textbf{Plan (node[layers])}\\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\multicolumn{3}{l}{\textbf{Qwen2.5-1.5B, lan network, prompt 512, max\_seq 1024, concurrency 1}}\\*
+Equal layers & 242.8 & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Equal layers, feasible & 242.8 & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Memory-proportional & 216.7 & gtx1650[0..2], m2[3..11], rtx2060[12..16], rtx3060[17..27]\\
+Memory-proportional, feasible & 223.5 & gtx1650[0..2], m2[3..12], rtx2060[13..17], rtx3060[18..27]\\
+Compute-aware & 188.2 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Compute-aware, feasible & 188.2 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Best single node & 72.2 & rtx3060[0..27]\\
+Fixed order & 135.4 & gtx1650[0..0], m2[1..1], rtx2060[2..2], rtx3060[3..27]\\
+Best fixed order & 72.2 & rtx3060[0..27]\\
+Orchest subset DP & 72.2 & rtx3060[0..27]\\
+\addlinespace
+\multicolumn{3}{l}{\textbf{Qwen2.5-1.5B, lan network, prompt 4096, max\_seq 8192, concurrency 4}}\\*
+Equal layers & 2\,113.7 & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Equal layers, feasible & 2\,113.7 & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Memory-proportional & 1\,881.0 & gtx1650[0..2], m2[3..11], rtx2060[12..16], rtx3060[17..27]\\
+Memory-proportional, feasible & 1\,941.1 & gtx1650[0..2], m2[3..12], rtx2060[13..17], rtx3060[18..27]\\
+Compute-aware & 1\,626.6 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Compute-aware, feasible & 1\,626.6 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Best single node & 644.4 & rtx3060[0..27]\\
+Fixed order & 1\,154.8 & gtx1650[0..0], m2[1..1], rtx2060[2..2], rtx3060[3..27]\\
+Best fixed order & 644.4 & rtx3060[0..27]\\
+Orchest subset DP & 644.4 & rtx3060[0..27]\\
+\addlinespace
+\multicolumn{3}{l}{\textbf{Qwen2.5-1.5B, wifi network, prompt 512, max\_seq 1024, concurrency 1}}\\*
+Equal layers & 588.6 & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Equal layers, feasible & 588.6 & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Memory-proportional & 562.5 & gtx1650[0..2], m2[3..11], rtx2060[12..16], rtx3060[17..27]\\
+Memory-proportional, feasible & 569.2 & gtx1650[0..2], m2[3..12], rtx2060[13..17], rtx3060[18..27]\\
+Compute-aware & 534.0 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Compute-aware, feasible & 534.0 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Best single node & 72.2 & rtx3060[0..27]\\
+Fixed order & 312.9 & gtx1650[0..27]\\
+Best fixed order & 72.2 & rtx3060[0..27]\\
+Orchest subset DP & 72.2 & rtx3060[0..27]\\
+\addlinespace
+\multicolumn{3}{l}{\textbf{Qwen2.5-1.5B, wifi network, prompt 4096, max\_seq 8192, concurrency 4}}\\*
+Equal layers & 4\,837.7 & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Equal layers, feasible & 4\,837.7 & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Memory-proportional & 4\,604.9 & gtx1650[0..2], m2[3..11], rtx2060[12..16], rtx3060[17..27]\\
+Memory-proportional, feasible & 4\,665.0 & gtx1650[0..2], m2[3..12], rtx2060[13..17], rtx3060[18..27]\\
+Compute-aware & 4\,350.5 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Compute-aware, feasible & 4\,350.5 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Best single node & 644.4 & rtx3060[0..27]\\
+Fixed order & 3\,368.1 & gtx1650[0..0], m2[1..27]\\
+Best fixed order & 644.4 & rtx3060[0..27]\\
+Orchest subset DP & 644.4 & rtx3060[0..27]\\
+\addlinespace
+\multicolumn{3}{l}{\textbf{Qwen2.5-1.5B, mixed network, prompt 512, max\_seq 1024, concurrency 1}}\\*
+Equal layers & 728.0 & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Equal layers, feasible & 728.0 & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Memory-proportional & 701.9 & gtx1650[0..2], m2[3..11], rtx2060[12..16], rtx3060[17..27]\\
+Memory-proportional, feasible & 708.6 & gtx1650[0..2], m2[3..12], rtx2060[13..17], rtx3060[18..27]\\
+Compute-aware & 673.4 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Compute-aware, feasible & 673.4 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Best single node & 72.2 & rtx3060[0..27]\\
+Fixed order & 312.9 & gtx1650[0..27]\\
+Best fixed order & 72.2 & rtx3060[0..27]\\
+Orchest subset DP & 72.2 & rtx3060[0..27]\\
+\addlinespace
+\multicolumn{3}{l}{\textbf{Qwen2.5-1.5B, mixed network, prompt 4096, max\_seq 8192, concurrency 4}}\\*
+Equal layers & 5\,945.9 & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Equal layers, feasible & 5\,945.9 & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Memory-proportional & 5\,713.2 & gtx1650[0..2], m2[3..11], rtx2060[12..16], rtx3060[17..27]\\
+Memory-proportional, feasible & 5\,773.3 & gtx1650[0..2], m2[3..12], rtx2060[13..17], rtx3060[18..27]\\
+Compute-aware & 5\,458.8 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Compute-aware, feasible & 5\,458.8 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Best single node & 644.4 & rtx3060[0..27]\\
+Fixed order & 4\,376.2 & gtx1650[0..0], m2[1..27]\\
+Best fixed order & 644.4 & rtx3060[0..27]\\
+Orchest subset DP & 644.4 & rtx3060[0..27]\\
+\addlinespace
+\multicolumn{3}{l}{\textbf{Qwen2.5-7B, lan network, prompt 512, max\_seq 1024, concurrency 1}}\\*
+Equal layers & infeasible & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Equal layers, feasible & 993.7 & gtx1650[0..4], m2[5..11], rtx2060[12..18], rtx3060[19..27]\\
+Memory-proportional & 949.9 & gtx1650[0..2], m2[3..11], rtx2060[12..16], rtx3060[17..27]\\
+Memory-proportional, feasible & 983.1 & gtx1650[0..2], m2[3..12], rtx2060[13..17], rtx3060[18..27]\\
+Compute-aware & 809.2 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Compute-aware, feasible & 809.2 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Best single node & infeasible & --\\
+Fixed order & 611.9 & gtx1650[0..0], m2[1..1], rtx2060[2..7], rtx3060[8..27]\\
+Best fixed order & 492.9 & rtx2060[0..7], rtx3060[8..27]\\
+Orchest subset DP & 492.9 & rtx3060[0..19], rtx2060[20..27]\\
+\addlinespace
+\multicolumn{3}{l}{\textbf{Qwen2.5-7B, lan network, prompt 4096, max\_seq 8192, concurrency 4}}\\*
+Equal layers & infeasible & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Equal layers, feasible & 7\,969.9 & gtx1650[0..3], m2[4..10], rtx2060[11..17], rtx3060[18..27]\\
+Memory-proportional & 7\,958.0 & gtx1650[0..2], m2[3..11], rtx2060[12..16], rtx3060[17..27]\\
+Memory-proportional, feasible & 8\,238.4 & gtx1650[0..2], m2[3..12], rtx2060[13..17], rtx3060[18..27]\\
+Compute-aware & 6\,770.6 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Compute-aware, feasible & 6\,770.6 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Best single node & infeasible & --\\
+Fixed order & 5\,774.1 & gtx1650[0..0], m2[1..3], rtx2060[4..10], rtx3060[11..27]\\
+Best fixed order & 5\,423.3 & rtx2060[0..6], m2[7..10], rtx3060[11..27]\\
+Orchest subset DP & 5\,423.3 & rtx3060[0..16], m2[17..20], rtx2060[21..27]\\
+\addlinespace
+\multicolumn{3}{l}{\textbf{Qwen2.5-7B, wifi network, prompt 512, max\_seq 1024, concurrency 1}}\\*
+Equal layers & infeasible & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Equal layers, feasible & 1\,792.5 & gtx1650[0..4], m2[5..11], rtx2060[12..18], rtx3060[19..27]\\
+Memory-proportional & 1\,748.6 & gtx1650[0..2], m2[3..11], rtx2060[12..16], rtx3060[17..27]\\
+Memory-proportional, feasible & 1\,781.9 & gtx1650[0..2], m2[3..12], rtx2060[13..17], rtx3060[18..27]\\
+Compute-aware & 1\,607.9 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Compute-aware, feasible & 1\,607.9 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Best single node & infeasible & --\\
+Fixed order & 1\,410.6 & gtx1650[0..0], m2[1..1], rtx2060[2..7], rtx3060[8..27]\\
+Best fixed order & 759.1 & rtx2060[0..7], rtx3060[8..27]\\
+Orchest subset DP & 759.1 & rtx3060[0..19], rtx2060[20..27]\\
+\addlinespace
+\multicolumn{3}{l}{\textbf{Qwen2.5-7B, wifi network, prompt 4096, max\_seq 8192, concurrency 4}}\\*
+Equal layers & infeasible & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Equal layers, feasible & 14\,317.7 & gtx1650[0..3], m2[4..10], rtx2060[11..17], rtx3060[18..27]\\
+Memory-proportional & 14\,305.7 & gtx1650[0..2], m2[3..11], rtx2060[12..16], rtx3060[17..27]\\
+Memory-proportional, feasible & 14\,586.2 & gtx1650[0..2], m2[3..12], rtx2060[13..17], rtx3060[18..27]\\
+Compute-aware & 13\,118.4 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Compute-aware, feasible & 13\,118.4 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Best single node & infeasible & --\\
+Fixed order & 12\,121.9 & gtx1650[0..0], m2[1..3], rtx2060[4..10], rtx3060[11..27]\\
+Best fixed order & 8\,479.0 & rtx3060[0..16], m2[17..27]\\
+Orchest subset DP & 8\,479.0 & rtx3060[0..16], m2[17..27]\\
+\addlinespace
+\multicolumn{3}{l}{\textbf{Qwen2.5-7B, mixed network, prompt 512, max\_seq 1024, concurrency 1}}\\*
+Equal layers & infeasible & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Equal layers, feasible & 2\,116.4 & gtx1650[0..4], m2[5..11], rtx2060[12..18], rtx3060[19..27]\\
+Memory-proportional & 2\,072.6 & gtx1650[0..2], m2[3..11], rtx2060[12..16], rtx3060[17..27]\\
+Memory-proportional, feasible & 2\,105.8 & gtx1650[0..2], m2[3..12], rtx2060[13..17], rtx3060[18..27]\\
+Compute-aware & 1\,931.9 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Compute-aware, feasible & 1\,931.9 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Best single node & infeasible & --\\
+Fixed order & 1\,734.6 & gtx1650[0..0], m2[1..1], rtx2060[2..7], rtx3060[8..27]\\
+Best fixed order & 492.9 & rtx2060[0..7], rtx3060[8..27]\\
+Orchest subset DP & 492.9 & rtx3060[0..19], rtx2060[20..27]\\
+\addlinespace
+\multicolumn{3}{l}{\textbf{Qwen2.5-7B, mixed network, prompt 4096, max\_seq 8192, concurrency 4}}\\*
+Equal layers & infeasible & gtx1650[0..6], m2[7..13], rtx2060[14..20], rtx3060[21..27]\\
+Equal layers, feasible & 16\,902.4 & gtx1650[0..3], m2[4..10], rtx2060[11..17], rtx3060[18..27]\\
+Memory-proportional & 16\,890.4 & gtx1650[0..2], m2[3..11], rtx2060[12..16], rtx3060[17..27]\\
+Memory-proportional, feasible & 17\,170.9 & gtx1650[0..2], m2[3..12], rtx2060[13..17], rtx3060[18..27]\\
+Compute-aware & 15\,703.1 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Compute-aware, feasible & 15\,703.1 & gtx1650[0..2], m2[3..6], rtx2060[7..13], rtx3060[14..27]\\
+Best single node & infeasible & --\\
+Fixed order & 14\,706.6 & gtx1650[0..0], m2[1..3], rtx2060[4..10], rtx3060[11..27]\\
+Best fixed order & 5\,737.5 & gtx1650[0..3], rtx2060[4..10], rtx3060[11..27]\\
+Orchest subset DP & 5\,737.5 & rtx2060[0..6], rtx3060[7..23], gtx1650[24..27]\\
+\addlinespace
+\end{longtable}
+}
+

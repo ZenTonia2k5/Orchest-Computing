@@ -1,0 +1,499 @@
+{
+ "solver_scaling": [
+  {
+   "N": 28,
+   "K": 2,
+   "subset_dp_s": 0.011186113000007936,
+   "fixed_order_s": 0.00856669100005547,
+   "states": 224
+  },
+  {
+   "N": 28,
+   "K": 4,
+   "subset_dp_s": 0.025988804000007804,
+   "fixed_order_s": 0.023028396999961842,
+   "states": 1792
+  },
+  {
+   "N": 28,
+   "K": 6,
+   "subset_dp_s": 0.05814672999997583,
+   "fixed_order_s": 0.035322484000062104,
+   "states": 10752
+  },
+  {
+   "N": 28,
+   "K": 8,
+   "subset_dp_s": 0.19057078000003003,
+   "fixed_order_s": 0.04564288400001715,
+   "states": 57344
+  },
+  {
+   "N": 28,
+   "K": 10,
+   "subset_dp_s": 0.9060002290000284,
+   "fixed_order_s": 0.056076758000017435,
+   "states": 286720
+  },
+  {
+   "N": 48,
+   "K": 2,
+   "subset_dp_s": 0.03064301299991712,
+   "fixed_order_s": 0.021799249999958192,
+   "states": 384
+  },
+  {
+   "N": 48,
+   "K": 4,
+   "subset_dp_s": 0.07312140900000941,
+   "fixed_order_s": 0.0676453070000207,
+   "states": 3072
+  },
+  {
+   "N": 48,
+   "K": 6,
+   "subset_dp_s": 0.15594322499998725,
+   "fixed_order_s": 0.10671751799998219,
+   "states": 18432
+  },
+  {
+   "N": 48,
+   "K": 8,
+   "subset_dp_s": 0.7594471569999541,
+   "fixed_order_s": 0.1490559779999785,
+   "states": 98304
+  },
+  {
+   "N": 48,
+   "K": 10,
+   "subset_dp_s": 2.9828257200000508,
+   "fixed_order_s": 0.20111809799993807,
+   "states": 491520
+  },
+  {
+   "N": 64,
+   "K": 2,
+   "subset_dp_s": 0.05612816100006057,
+   "fixed_order_s": 0.03544380999994701,
+   "states": 512
+  },
+  {
+   "N": 64,
+   "K": 4,
+   "subset_dp_s": 0.1415661389999059,
+   "fixed_order_s": 0.14374961499993333,
+   "states": 4096
+  },
+  {
+   "N": 64,
+   "K": 6,
+   "subset_dp_s": 0.374920065000083,
+   "fixed_order_s": 0.22386036299997158,
+   "states": 24576
+  },
+  {
+   "N": 64,
+   "K": 8,
+   "subset_dp_s": 0.8928302860000485,
+   "fixed_order_s": 0.26567069199995785,
+   "states": 131072
+  },
+  {
+   "N": 64,
+   "K": 10,
+   "subset_dp_s": 4.481768440999986,
+   "fixed_order_s": 0.3202959469999769,
+   "states": 655360
+  }
+ ],
+ "memory_breakdown": [
+  {
+   "weights_mb": 7556.5,
+   "kv_cache_mb": 34.0,
+   "transient_activation_mb": 44.0,
+   "backend_workspace_mb": 32.0,
+   "transport_buffer_mb": 3.5,
+   "framework_runtime_mb": 300.0,
+   "allocator_overhead_mb": 383.5,
+   "total_stage_memory_mb": 8353.5,
+   "usable_memory_mb": 11000.0,
+   "safety_ceiling_mb": 9900.0,
+   "is_feasible": true,
+   "slack_memory_mb": 1546.5,
+   "utilization_pct": 75.9,
+   "alpha": 0.9,
+   "reason": null,
+   "details": {
+    "num_sub_layers": 17,
+    "start_idx": 0,
+    "end_idx": 16,
+    "node_id": "rtx3060_12g",
+    "device_type": "cuda"
+   },
+   "context": "short",
+   "node": "rtx3060_12g",
+   "layers": [
+    0,
+    16
+   ]
+  },
+  {
+   "weights_mb": 3111.5,
+   "kv_cache_mb": 14.0,
+   "transient_activation_mb": 44.0,
+   "backend_workspace_mb": 32.0,
+   "transport_buffer_mb": 3.5,
+   "framework_runtime_mb": 300.0,
+   "allocator_overhead_mb": 160.25,
+   "total_stage_memory_mb": 3665.25,
+   "usable_memory_mb": 5500.0,
+   "safety_ceiling_mb": 4950.0,
+   "is_feasible": true,
+   "slack_memory_mb": 1284.75,
+   "utilization_pct": 66.6,
+   "alpha": 0.9,
+   "reason": null,
+   "details": {
+    "num_sub_layers": 7,
+    "start_idx": 21,
+    "end_idx": 27,
+    "node_id": "rtx2060_6g",
+    "device_type": "cuda"
+   },
+   "context": "short",
+   "node": "rtx2060_6g",
+   "layers": [
+    21,
+    27
+   ]
+  },
+  {
+   "weights_mb": 3111.5,
+   "kv_cache_mb": 14.0,
+   "transient_activation_mb": 44.0,
+   "backend_workspace_mb": 32.0,
+   "transport_buffer_mb": 3.5,
+   "framework_runtime_mb": 300.0,
+   "allocator_overhead_mb": 160.25,
+   "total_stage_memory_mb": 3665.25,
+   "usable_memory_mb": 3500.0,
+   "safety_ceiling_mb": 3150.0,
+   "is_feasible": false,
+   "slack_memory_mb": -515.25,
+   "utilization_pct": 104.7,
+   "alpha": 0.9,
+   "reason": "OOM: Stage memory 3665.25MB exceeds safety ceiling 3150.00MB (alpha=0.90 of usable 3500.00MB, deficit=515.25MB)",
+   "details": {
+    "num_sub_layers": 7,
+    "start_idx": 0,
+    "end_idx": 6,
+    "node_id": "gtx1650_4g",
+    "device_type": "cuda"
+   },
+   "context": "short",
+   "node": "gtx1650_4g",
+   "layers": [
+    0,
+    6
+   ]
+  },
+  {
+   "weights_mb": 7556.5,
+   "kv_cache_mb": 1088.0,
+   "transient_activation_mb": 352.0,
+   "backend_workspace_mb": 32.0,
+   "transport_buffer_mb": 28.0,
+   "framework_runtime_mb": 300.0,
+   "allocator_overhead_mb": 452.82,
+   "total_stage_memory_mb": 9809.33,
+   "usable_memory_mb": 11000.0,
+   "safety_ceiling_mb": 9900.0,
+   "is_feasible": true,
+   "slack_memory_mb": 90.67,
+   "utilization_pct": 89.2,
+   "alpha": 0.9,
+   "reason": null,
+   "details": {
+    "num_sub_layers": 17,
+    "start_idx": 0,
+    "end_idx": 16,
+    "node_id": "rtx3060_12g",
+    "device_type": "cuda"
+   },
+   "context": "long",
+   "node": "rtx3060_12g",
+   "layers": [
+    0,
+    16
+   ]
+  },
+  {
+   "weights_mb": 3111.5,
+   "kv_cache_mb": 448.0,
+   "transient_activation_mb": 352.0,
+   "backend_workspace_mb": 32.0,
+   "transport_buffer_mb": 28.0,
+   "framework_runtime_mb": 300.0,
+   "allocator_overhead_mb": 198.57,
+   "total_stage_memory_mb": 4470.07,
+   "usable_memory_mb": 5500.0,
+   "safety_ceiling_mb": 4950.0,
+   "is_feasible": true,
+   "slack_memory_mb": 479.93,
+   "utilization_pct": 81.3,
+   "alpha": 0.9,
+   "reason": null,
+   "details": {
+    "num_sub_layers": 7,
+    "start_idx": 21,
+    "end_idx": 27,
+    "node_id": "rtx2060_6g",
+    "device_type": "cuda"
+   },
+   "context": "long",
+   "node": "rtx2060_6g",
+   "layers": [
+    21,
+    27
+   ]
+  },
+  {
+   "weights_mb": 3111.5,
+   "kv_cache_mb": 448.0,
+   "transient_activation_mb": 352.0,
+   "backend_workspace_mb": 32.0,
+   "transport_buffer_mb": 28.0,
+   "framework_runtime_mb": 300.0,
+   "allocator_overhead_mb": 198.57,
+   "total_stage_memory_mb": 4470.07,
+   "usable_memory_mb": 3500.0,
+   "safety_ceiling_mb": 3150.0,
+   "is_feasible": false,
+   "slack_memory_mb": -1320.07,
+   "utilization_pct": 127.7,
+   "alpha": 0.9,
+   "reason": "OOM: Stage memory 4470.07MB exceeds safety ceiling 3150.00MB (alpha=0.90 of usable 3500.00MB, deficit=1320.07MB)",
+   "details": {
+    "num_sub_layers": 7,
+    "start_idx": 0,
+    "end_idx": 6,
+    "node_id": "gtx1650_4g",
+    "device_type": "cuda"
+   },
+   "context": "long",
+   "node": "gtx1650_4g",
+   "layers": [
+    0,
+    6
+   ]
+  }
+ ],
+ "microbatch": [
+  {
+   "G": 1,
+   "T_G_ms": 492.882,
+   "stages": [
+    "rtx3060_12g[0..19]",
+    "rtx2060_6g[20..27]"
+   ],
+   "stage_times_ms": [
+    254.58,
+    238.3
+   ],
+   "sum_ms": 492.88,
+   "max_ms": 254.58
+  },
+  {
+   "G": 2,
+   "T_G_ms": 747.461,
+   "stages": [
+    "rtx3060_12g[0..19]",
+    "rtx2060_6g[20..27]"
+   ],
+   "stage_times_ms": [
+    254.58,
+    238.3
+   ],
+   "sum_ms": 492.88,
+   "max_ms": 254.58
+  },
+  {
+   "G": 4,
+   "T_G_ms": 1256.6190000000001,
+   "stages": [
+    "rtx3060_12g[0..19]",
+    "rtx2060_6g[20..27]"
+   ],
+   "stage_times_ms": [
+    254.58,
+    238.3
+   ],
+   "sum_ms": 492.88,
+   "max_ms": 254.58
+  },
+  {
+   "G": 8,
+   "T_G_ms": 2174.753,
+   "stages": [
+    "rtx3060_12g[0..16]",
+    "m2_16g[17..20]",
+    "rtx2060_6g[21..27]"
+   ],
+   "stage_times_ms": [
+    216.39,
+    218.21,
+    212.65
+   ],
+   "sum_ms": 647.25,
+   "max_ms": 218.21
+  },
+  {
+   "G": 32,
+   "T_G_ms": 7076.764999999999,
+   "stages": [
+    "rtx3060_12g[0..15]",
+    "rtx2060_6g[16..21]",
+    "m2_16g[22..24]",
+    "gtx1650_4g[25..27]"
+   ],
+   "stage_times_ms": [
+    203.66,
+    187.39,
+    172.25,
+    199.92
+   ],
+   "sum_ms": 763.22,
+   "max_ms": 203.66
+  }
+ ],
+ "bottleneck_plan": {
+  "value_ms": 203.663,
+  "stages": [
+   "rtx3060_12g[0..15]",
+   "rtx2060_6g[16..21]",
+   "m2_16g[22..24]",
+   "gtx1650_4g[25..27]"
+  ]
+ },
+ "alpha_sensitivity": [
+  {
+   "alpha": 0.7,
+   "feasible": true,
+   "latency_ms": 6891.146,
+   "stages": [
+    "rtx3060_12g[0..12]",
+    "m2_16g[13..22]",
+    "rtx2060_6g[23..27]"
+   ]
+  },
+  {
+   "alpha": 0.8,
+   "feasible": true,
+   "latency_ms": 6157.242,
+   "stages": [
+    "rtx3060_12g[0..14]",
+    "m2_16g[15..21]",
+    "rtx2060_6g[22..27]"
+   ]
+  },
+  {
+   "alpha": 0.85,
+   "feasible": true,
+   "latency_ms": 5703.774,
+   "stages": [
+    "rtx3060_12g[0..15]",
+    "m2_16g[16..20]",
+    "rtx2060_6g[21..27]"
+   ]
+  },
+  {
+   "alpha": 0.9,
+   "feasible": true,
+   "latency_ms": 5423.338,
+   "stages": [
+    "rtx3060_12g[0..16]",
+    "m2_16g[17..20]",
+    "rtx2060_6g[21..27]"
+   ]
+  },
+  {
+   "alpha": 0.95,
+   "feasible": true,
+   "latency_ms": 4969.869,
+   "stages": [
+    "rtx2060_6g[0..7]",
+    "m2_16g[8..9]",
+    "rtx3060_12g[10..27]"
+   ]
+  },
+  {
+   "alpha": 1.0,
+   "feasible": true,
+   "latency_ms": 4689.4349999999995,
+   "stages": [
+    "rtx2060_6g[0..7]",
+    "m2_16g[8..8]",
+    "rtx3060_12g[9..27]"
+   ]
+  }
+ ],
+ "kv": {
+  "qwen/qwen2.5-7b": {
+   "model_name": "qwen/qwen2.5-7b",
+   "total_layers": 28,
+   "num_attention_heads": 28,
+   "num_kv_heads": 4,
+   "head_dim": 128,
+   "is_gqa": true,
+   "gqa_ratio": 7.0,
+   "max_seq_len": 8192,
+   "batch_size": 1,
+   "concurrency": 4,
+   "dtype_bytes": 2,
+   "kv_bytes_per_token_per_layer": 2048,
+   "total_kv_cache_mb": 1792.0,
+   "per_layer_kv_cache_mb": 64.0,
+   "mha_equivalent_kv_cache_mb": 12544.0,
+   "gqa_memory_savings_mb": 10752.0,
+   "gqa_memory_savings_pct": 85.7
+  },
+  "qwen/qwen2.5-1.5b-instruct": {
+   "model_name": "qwen/qwen2.5-1.5b-instruct",
+   "total_layers": 28,
+   "num_attention_heads": 12,
+   "num_kv_heads": 2,
+   "head_dim": 128,
+   "is_gqa": true,
+   "gqa_ratio": 6.0,
+   "max_seq_len": 8192,
+   "batch_size": 1,
+   "concurrency": 4,
+   "dtype_bytes": 2,
+   "kv_bytes_per_token_per_layer": 1024,
+   "total_kv_cache_mb": 896.0,
+   "per_layer_kv_cache_mb": 32.0,
+   "mha_equivalent_kv_cache_mb": 5376.0,
+   "gqa_memory_savings_mb": 4480.0,
+   "gqa_memory_savings_pct": 83.3
+  },
+  "qwen/qwen2.5-0.5b-instruct": {
+   "model_name": "qwen/qwen2.5-0.5b-instruct",
+   "total_layers": 24,
+   "num_attention_heads": 14,
+   "num_kv_heads": 2,
+   "head_dim": 64,
+   "is_gqa": true,
+   "gqa_ratio": 7.0,
+   "max_seq_len": 8192,
+   "batch_size": 1,
+   "concurrency": 4,
+   "dtype_bytes": 2,
+   "kv_bytes_per_token_per_layer": 512,
+   "total_kv_cache_mb": 384.0,
+   "per_layer_kv_cache_mb": 16.0,
+   "mha_equivalent_kv_cache_mb": 2688.0,
+   "gqa_memory_savings_mb": 2304.0,
+   "gqa_memory_savings_pct": 85.7
+  }
+ }
+}

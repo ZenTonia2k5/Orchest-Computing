@@ -1,0 +1,269 @@
+\documentclass[a4paper]{article}
+\usepackage[english]{babel}
+%\usepackage[english,vietnam]{babel}
+%\usepackage[utf8]{inputenc}
+\usepackage{mathptmx}[ptm]
+%\usepackage[utf8]{inputenc}
+%\usepackage[francais]{babel}
+\usepackage{a4wide,amssymb,epsfig,latexsym,array,hhline,fancyhdr}
+\usepackage[normalem]{ulem}
+%\usepackage{soul}
+
+\usepackage[makeroom]{cancel}
+\usepackage{amsmath}
+\usepackage{amsthm}
+\usepackage{multicol,longtable,amscd}
+\usepackage{diagbox}%Make diagonal lines in tables
+\usepackage{booktabs}
+\usepackage{alltt}
+\usepackage[framemethod=tikz]{mdframed}% For highlighting paragraph backgrounds
+\usepackage{caption,subcaption}
+
+\usepackage{lastpage}
+\usepackage[lined,boxed,commentsnumbered]{algorithm2e}
+\usepackage{enumerate}
+\usepackage{color}
+\usepackage{graphicx}							% Standard graphics package
+\usepackage{array}
+\usepackage{tabularx, caption}
+\usepackage{multirow}
+\usepackage{multicol}
+\usepackage{rotating}
+\usepackage{graphics}
+\usepackage{geometry}
+\usepackage{setspace}
+\usepackage{epsfig}
+\usepackage{tikz}
+
+\usetikzlibrary{arrows,snakes,backgrounds,calc}
+\usepackage{float}
+\usepackage[section]{placeins}
+\usetikzlibrary{positioning,shapes.geometric,shapes.multipart,arrows.meta,fit,decorations.pathreplacing}
+
+%%%%%%%%%%%%%%%%% REPORT INFORMATION (edit here) %%%%%%%%%%%%%%%%%
+\newcommand{\ProjectTitle}{ORCHEST COMPUTING: A DECENTRALIZED ORCHESTRATOR FOR DISTRIBUTED LLM INFERENCE ON HETEROGENEOUS EDGE DEVICES}
+\newcommand{\CourseName}{CS--CE Interdisciplinary Project}   % Do an Lien nganh KHMT - KTMT (add the course code here if required)
+\newcommand{\SemesterName}{Semester 1, 2026--2027}
+\newcommand{\SOne}{Student~1}   % the two students, in the order of the cover page
+\newcommand{\STwo}{Student~2}
+% Small helpers used in the chapters
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\ms}{\,\mathrm{ms}}
+\newcommand{\MB}{\,\mathrm{MB}}
+\usepackage[unicode]{hyperref}
+\hypersetup{urlcolor=blue,linkcolor=black,citecolor=black,colorlinks=true} 
+\usepackage{listings}
+
+%\usepackage{pstcol} 								% PSTricks with the standard color package
+
+\usepackage[normalem]{ulem}
+
+\newtheorem{theorem}{{\bf Theorem}}
+\newtheorem{property}{{\bf Property}}
+\newtheorem{proposition}{{\bf Proposition}}
+\newtheorem{corollary}[proposition]{{\bf Corollary}}
+\newtheorem{lemma}[proposition]{{\bf Lemma}}
+\theoremstyle{definition}
+\newtheorem{exer}{Exercise}
+\addtocontents{toc}{\protect\thispagestyle{empty}}
+% Remove page number in contents page. 
+\addtocontents{lof}{\protect\thispagestyle{empty}}
+% Remove page number in list of figure page. 
+\addtocontents{lot}{\protect\thispagestyle{empty}}
+% Remove page number in list of table page. 
+\def\thesislayout{	% A4: 210 × 297
+	\geometry{
+		a4paper,
+		total={160mm,240mm},  % fix over page
+		left=30mm,
+		top=22mm,
+            right=20mm,
+            bottom=20mm,
+	}
+}
+\def\thesisheadlayout{	% A4: 210 × 297
+	\geometry{
+		a4paper,
+		total={160mm,240mm},  % fix over page
+		left=30mm,
+		top=10mm,
+	}
+}
+\thesislayout
+\lstset{
+language=R,
+basicstyle=\footnotesize\sffamily,
+commentstyle=\ttfamily\color{black},
+numbers=left,
+numberstyle=\ttfamily\color{black}\footnotesize,
+stepnumber=1,
+numbersep=5pt,
+backgroundcolor=\color{white},
+showspaces=false,
+showstringspaces=false,
+showtabs=false,
+frame=single,
+tabsize=2,
+captionpos=b,
+breaklines=true,
+breakatwhitespace=false,
+title=\lstname,
+escapeinside={},
+keywordstyle={},
+morekeywords={}
+}
+\lstdefinestyle{py}{language=Python,basicstyle=\scriptsize\ttfamily,numbers=left,numberstyle=\tiny\ttfamily,frame=single,breaklines=true,showstringspaces=false,title={},columns=fullflexible,keepspaces=true}
+\lstdefinestyle{plain}{language={},basicstyle=\scriptsize\ttfamily,numbers=none,frame=single,breaklines=true,showstringspaces=false,title={},columns=fullflexible,keepspaces=true}
+%\usepackage{fancyhdr}
+\setlength{\headheight}{40pt}
+\pagestyle{fancy}
+\fancyhead{} % clear all header fields
+\renewcommand{\footruleskip}{1mm}
+
+\fancyhead[L]{
+ \begin{tabular}{rl}
+    \begin{picture}(25,15)(0,0)
+    \put(0,-8){\includegraphics[width=10mm, height=10mm]{Images/hcmut.png}}
+    %\put(0,-8){\epsfig{width=10mm,figure=hcmut.eps}}
+   \end{picture}&
+	%\includegraphics[width=8mm, height=8mm]{hcmut.png} & %
+	\begin{tabular}{l}
+		\textbf{  Ho Chi Minh City University of Technology - Vietnam National University Ho Chi Minh City }\\
+		\textbf{  Faculty of Computer Science and Engineering}
+	\end{tabular} 	
+ \end{tabular}
+}
+\fancyhead[R]{
+	\begin{tabular}{l}
+		\tiny \bf \\
+		\tiny \bf 
+	\end{tabular}  }
+\fancyfoot{} % clear all footer fields
+\fancyfoot[L]{\scriptsize  \CourseName{} - \SemesterName}
+\fancyfoot[R]{\scriptsize  Page {\thepage}/\pageref{LastPage}}
+
+\renewcommand{\headrulewidth}{0.3pt}
+\renewcommand{\footrulewidth}{0.3pt}
+
+%%%
+\setcounter{secnumdepth}{4}
+\setcounter{tocdepth}{3}
+\makeatletter
+\newcounter {subsubsubsection}[subsubsection]
+\renewcommand\thesubsubsubsection{\thesubsubsection .\@alph\c@subsubsubsection}
+\newcommand\subsubsubsection{\@startsection{subsubsubsection}{4}{\z@}%
+                                     {-3.25ex\@plus -1ex \@minus -.2ex}%
+                                     {1.5ex \@plus .2ex}%
+                                     {\normalfont\normalsize\bfseries}}
+\newcommand*\l@subsubsubsection{\@dottedtocline{3}{10.0em}{4.1em}}
+\newcommand*{\subsubsubsectionmark}[1]{}
+\makeatother
+
+\everymath{\color{black}}%make in-line maths symbols blue to read/check easily
+
+\sloppy
+\captionsetup[figure]{labelfont={small,bf},textfont={small,it},belowskip=-1pt,aboveskip=-9pt}
+%space remove between caption, figure, and text
+\captionsetup[table]{labelfont={small,bf},textfont={small,it},belowskip=-1pt,aboveskip=7pt}
+\setlength{\floatsep}{5pt plus 2pt minus 2pt}
+\setlength{\textfloatsep}{5pt plus 2pt minus 2pt}
+\setlength{\intextsep}{10pt plus 2pt minus 2pt}
+
+\thesislayout
+
+\begin{document}
+
+\newgeometry{a4paper,top=14.3mm,bottom=25.4mm,left=25.4mm,right=25.4mm}
+\begin{titlepage}
+\begin{tikzpicture}[remember picture, overlay]
+  \draw[line width = 4pt] ($(current page.north west) + (0.4in,-0.5in)$) rectangle ($(current page.south east) + (-0.4in,0.5in)$);
+  \draw[line width=1.5pt]
+    ($ (current page.north west) + (0.45in,-0.55in) $)
+    rectangle
+    ($ (current page.south east) + (-0.45in,0.55in) $);
+\end{tikzpicture}
+
+\begin{center}
+\fontsize{15pt}{18pt}\selectfont \textbf{VIETNAM NATIONAL UNIVERSITY HO CHI MINH CITY} \\
+\vspace{0.2cm}
+\fontsize{15pt}{18pt}\selectfont \textbf{HO CHI MINH CITY UNIVERSITY OF TECHNOLOGY} \\
+\vspace{0.2cm}
+\fontsize{15pt}{18pt}\selectfont \textbf{FACULTY OF COMPUTER SCIENCE AND ENGINEERING} \\
+
+\end{center}
+
+\vspace{0.25cm}
+\begin{center}
+\includegraphics[width=4.4cm]{Images/hcmut.png}
+\end{center}
+
+\vspace{0.3cm}
+\begin{center}
+\begin{tabular}{c}
+\textbf{\fontsize{15pt}{18pt}\selectfont REPORT}\\[0.7cm]
+\textbf{\fontsize{15pt}{18pt}\selectfont INTERDISCIPLINARY PROJECT}\\[0.2cm]
+\textbf{\fontsize{13pt}{16pt}\selectfont (COMPUTER SCIENCE -- COMPUTER ENGINEERING)}\\[0.6cm]
+\parbox[c][3.2cm][c]{15.2cm}{\centering\bfseries\fontsize{16pt}{22pt}\selectfont \ProjectTitle}\\[0.5cm]
+{\fontsize{15pt}{18pt}\selectfont Major: . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .}
+\end{tabular}
+\end{center}
+\vspace{0.35cm}
+\newcommand{\coverdots}{\makebox[2.7in][l]{\leaders\hbox{.\,}\hfill}}
+
+\begin{center}
+{\fontsize{15pt}{18pt}\selectfont
+\begin{tabular}{r@{\hspace{0.35em}}l}
+\textbf{THESIS COMMITTEE:} & \coverdots\\[6pt]
+\textbf{SUPERVISOR(s):} & \coverdots\\[8pt]
+\multicolumn{2}{c}{\textbf{---o0o---}}\\[8pt]
+\textbf{STUDENT 1:} & \coverdots\ (STUDENT ID)\\[6pt]
+\textbf{STUDENT 2:} & \coverdots\ (STUDENT ID)
+\end{tabular}}
+\end{center}
+\vspace{0.3cm}
+\begin{center}
+{\fontsize{15pt}{18pt}\selectfont HO CHI MINH CITY, 12/2026}
+\end{center}
+\end{titlepage}
+\newgeometry{a4paper,total={160mm,240mm},left=30mm,top=22mm,right=20mm,bottom=20mm}
+%\thispagestyle{empty}
+\newpage
+%%%%%%%%%%%%%%%%%INTRO%%%%%%%%%%%%%%%%%%%
+\input{Intro/LoiCamOn}
+\input{Intro/LoiCamDoan}
+\input{Intro/TomTat}
+\newpage
+\tableofcontents
+\newpage
+\listoffigures
+\newpage
+\listoftables
+\newpage
+\setcounter{page}{1}
+
+%%%%%%%%%%%%%%%%%CONTENTS%%%%%%%%%%%%%%%%%%%
+\input{Contents/GioiThieu}
+\newpage
+\input{Contents/CoSoLyThuyet}
+\newpage
+\input{Contents/YeuCauHeThong}
+\newpage
+\input{Contents/DacTaChiTietCacUseCase}
+\newpage
+\input{Contents/PhanTichThietKeHeThong}
+\newpage
+\input{Contents/HienThuc}
+\newpage
+\input{Contents/KiemThuHeThong}
+\newpage
+\input{Contents/TrienKhai}
+\newpage
+\input{Contents/TongKet}
+\newpage
+%%%%%%%%%%%%%%%%%OUTRO%%%%%%%%%%%%%%%%%%%
+\input{Outro/TaiLieuThamKhao}
+\newpage
+\input{Outro/PhuLuc}
+\end{document}
+
+
