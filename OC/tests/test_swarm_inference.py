@@ -22,7 +22,9 @@ class SimpleTransformerBlock(nn.Module):
         return self.act(self.fc(x))
 
 
-def test_sliced_pipeline_forward_pass_equivalence():
+def test_sliced_pipeline_forward_pass_equivalence(monkeypatch):
+    # Compares logits at every position: ask the last stage for all of them.
+    monkeypatch.setenv("ORCHEST_FULL_LOGITS", "1")
     """
     Verifies that splitting a 6-layer model across 2 simulated worker slice stages
     produces identical numerical results to running the model in a single monolithic pass.
@@ -47,7 +49,9 @@ def test_sliced_pipeline_forward_pass_equivalence():
     assert torch.allclose(x_mono, x_stage_1_out, atol=1e-5)
 
 
-def test_pipeline_executor_local_stages():
+def test_pipeline_executor_local_stages(monkeypatch):
+    # Compares logits at every position: ask the last stage for all of them.
+    monkeypatch.setenv("ORCHEST_FULL_LOGITS", "1")
     """
     Verifies SwarmPipelineExecutor multi-stage execution against a monolithic Causal LM.
     """
@@ -147,7 +151,9 @@ def test_distributed_pipeline_autoregressive_generation():
     assert mono_tokens == swarm_tokens
 
 
-def test_distributed_pipeline_over_network():
+def test_distributed_pipeline_over_network(monkeypatch):
+    # Compares logits at every position: ask the last stage for all of them.
+    monkeypatch.setenv("ORCHEST_FULL_LOGITS", "1")
     """
     Verifies distributed pipeline execution across a real TCP transport socket with WorkerNode.
     """

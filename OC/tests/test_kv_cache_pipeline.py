@@ -101,7 +101,9 @@ def test_kv_cached_local_pipeline_matches_single_node(attn_impl):
         assert torch.max(torch.abs(r - g)).item() < LOGIT_ATOL, f"logit drift at step {step}"
 
 
-def test_uncached_pipeline_path_still_matches_single_node():
+def test_uncached_pipeline_path_still_matches_single_node(monkeypatch):
+    # Compares logits at every position: ask the last stage for all of them.
+    monkeypatch.setenv("ORCHEST_FULL_LOGITS", "1")
     model = _tiny_qwen()
     input_ids = torch.tensor([[1, 2, 3, 4]], dtype=torch.long)
     executor = SwarmPipelineExecutor(_plan((0, 2), (3, 5)))

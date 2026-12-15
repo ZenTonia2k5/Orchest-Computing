@@ -1,6 +1,7 @@
 import inspect
 import json
 import logging
+import os
 from typing import List, Tuple, Optional, Any, Union, Dict, Set
 
 import torch
@@ -40,6 +41,11 @@ class ModelSliceModule(nn.Module):
         self.slice_layers = nn.ModuleList([layers[i] for i in range(start_idx, end_idx + 1)])
         self.is_first_stage = is_first_stage or (start_idx == 0)
         self.is_last_stage = is_last_stage or (end_idx == self.total_layers - 1)
+        # The last stage returns logits for the last position only: generation reads nothing
+        # else, and for a 512-token prompt the full tensor is seq_len x vocab (about 155 MB for
+        # Qwen2.5) that would cross the network back to the host. ORCHEST_FULL_LOGITS=1 restores
+        # logits for every position.
+        self.last_position_only = os.environ.get("ORCHEST_FULL_LOGITS", "0").strip().lower() not in ("1", "true", "yes")
         self.embed_tokens = embed_tokens
         self.norm = norm
         self.lm_head = lm_head
@@ -148,8 +154,11 @@ class ModelSliceModule(nn.Module):
             else:
                 x = layer_outputs
 
-        # Final Stage: Apply final LayerNorm/RMSNorm and LM Head
+        # Final Stage: Apply final LayerNorm/RMSNorm and LM Head. Both act on each position
+        # independently, so keeping only the last position gives identical values for it.
         if self.is_last_stage:
+            if self.last_position_only and x.dim() >= 3 and x.shape[1] > 1:
+                x = x[:, -1:, :]
             if self.norm is not None:
                 x = self.norm(x)
             if self.lm_head is not None:

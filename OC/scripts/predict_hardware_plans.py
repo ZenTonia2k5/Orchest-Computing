@@ -17,7 +17,9 @@ accelerator memory, measured TFLOPs) and the link RTT / bandwidth you observe:
   }
 
 Every stage of every plan must name its node: "node_id" for remote stages, and "node_id"
-(added by you) for the local stage, matching a key of "nodes". The plans file is written
+(added by you) for the local stage, matching a key of "nodes". When a node in the nodes file has
+"host"/"port", every remote stage on that node takes them, so worker addresses are edited in
+one place only. The plans file is written
 to --output (default: <plans>.predicted.json); the input file is never overwritten.
 
 Generating the plans for N machines
@@ -183,6 +185,10 @@ def main():
             if nid not in nodes:
                 raise SystemExit(f"plan '{p['name']}': stage {st['layers']} has node_id {nid!r}, "
                                  f"not one of {sorted(nodes)}")
+            # The nodes file is the single place where worker addresses are edited.
+            spec = ncfg["nodes"][nid]
+            if st.get("location") == "remote" and spec.get("host"):
+                st["host"], st["port"] = spec["host"], int(spec.get("port", 5555))
             stages.append((int(st["layers"][0]), int(st["layers"][1]), nodes[nid]))
         r = ev.evaluate_plan(p["name"], layers, stages)
         p["predicted_feasible"] = bool(r.is_feasible)
