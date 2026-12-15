@@ -81,7 +81,13 @@ echo "[4/4] Creating portable launchers in $LOCAL_BIN and $BIN_DIR..."
 
 cat > "$LOCAL_BIN/orchest-host" <<'EOF'
 #!/usr/bin/env bash
-ORCHEST_HOME="$(cd "$(dirname "$0")/.." && pwd)"
+SRC="$0"
+while [ -L "$SRC" ]; do
+  DIR="$(cd -P "$(dirname "$SRC")" && pwd)"
+  SRC="$(readlink "$SRC")"
+  case "$SRC" in /*) ;; *) SRC="$DIR/$SRC" ;; esac
+done
+ORCHEST_HOME="$(cd -P "$(dirname "$SRC")/.." && pwd)"
 cd "$ORCHEST_HOME/app/OC"
 exec "$ORCHEST_HOME/venv/bin/python" apps/orchest.py "$@"
 EOF
@@ -89,7 +95,13 @@ chmod +x "$LOCAL_BIN/orchest-host"
 
 cat > "$LOCAL_BIN/orchest-worker" <<'EOF'
 #!/usr/bin/env bash
-ORCHEST_HOME="$(cd "$(dirname "$0")/.." && pwd)"
+SRC="$0"
+while [ -L "$SRC" ]; do
+  DIR="$(cd -P "$(dirname "$SRC")" && pwd)"
+  SRC="$(readlink "$SRC")"
+  case "$SRC" in /*) ;; *) SRC="$DIR/$SRC" ;; esac
+done
+ORCHEST_HOME="$(cd -P "$(dirname "$SRC")/.." && pwd)"
 cd "$ORCHEST_HOME/app/OC"
 exec "$ORCHEST_HOME/venv/bin/python" apps/worker_node.py "$@"
 EOF
@@ -97,7 +109,13 @@ chmod +x "$LOCAL_BIN/orchest-worker"
 
 cat > "$LOCAL_BIN/orchest-uninstall" <<'EOF'
 #!/usr/bin/env bash
-ORCHEST_HOME="$(cd "$(dirname "$0")/.." && pwd)"
+SRC="$0"
+while [ -L "$SRC" ]; do
+  DIR="$(cd -P "$(dirname "$SRC")" && pwd)"
+  SRC="$(readlink "$SRC")"
+  case "$SRC" in /*) ;; *) SRC="$DIR/$SRC" ;; esac
+done
+ORCHEST_HOME="$(cd -P "$(dirname "$SRC")/.." && pwd)"
 exec bash "$ORCHEST_HOME/app/uninstall.sh" "$@"
 EOF
 chmod +x "$LOCAL_BIN/orchest-uninstall"
