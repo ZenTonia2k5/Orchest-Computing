@@ -69,7 +69,9 @@ class SwarmPipelineExecutor:
         Executes sequential pipeline forward pass across all stages.
         Transfers intermediate activation tensors between stages via local invocation
         or network transport (send_and_receive_tensor).
-        Returns final stage logits: Tensor of shape (batch_size, seq_len, vocab_size).
+        Returns final stage logits: Tensor of shape (batch_size, 1, vocab_size) for the last
+        position (the only one generation uses), or (batch_size, seq_len, vocab_size) when the
+        stage that holds the last layer runs with ORCHEST_FULL_LOGITS=1.
 
         KV-cached mode (session_id set): every stage keeps a KV cache for the session.
         `input_tensor` then holds only the new positions (the prompt at prefill with

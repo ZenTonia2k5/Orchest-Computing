@@ -105,3 +105,9 @@ OC/cluster_nodes_config.json
 # Per-machine credentials (cluster CA, node keys); created on first start, never committed
 OC/certs/
 certs/
+
+# Final course reports (kept locally, not in the repo)
+/Báo_cáo_ĐACN_ĐAKTMT_ĐAMH/
+/Báo_cáo_ĐACN_ĐAKTMT_ĐAMH.zip
+/Bao_cao_cap_nhat_do_thuc_te/
+/Bao_cao_cap_nhat_do_thuc_te.zip

@@ -1,6 +1,7 @@
 import inspect
 import json
 import logging
+import os
 from typing import List, Tuple, Optional, Any, Union, Dict, Set
 
 import torch
@@ -40,6 +41,11 @@ class ModelSliceModule(nn.Module):
         self.slice_layers = nn.ModuleList([layers[i] for i in range(start_idx, end_idx + 1)])
         self.is_first_stage = is_first_stage or (start_idx == 0)
         self.is_last_stage = is_last_stage or (end_idx == self.total_layers - 1)
+        # The last stage returns logits for the last position only: generation reads nothing
+        # else, and for a 512-token prompt the full tensor is seq_len x vocab (about 155 MB for
+        # Qwen2.5) that would cross the network back to the host. ORCHEST_FULL_LOGITS=1 restores
+        # logits for every position.
+        self.last_position_only = os.environ.get("ORCHEST_FULL_LOGITS", "0").strip().lower() not in ("1", "true", "yes")
         self.embed_tokens = embed_tokens
         self.norm = norm
         self.lm_head = lm_head
@@ -148,8 +154,11 @@ class ModelSliceModule(nn.Module):
             else:
                 x = layer_outputs
 
-        # Final Stage: Apply final LayerNorm/RMSNorm and LM Head
+        # Final Stage: Apply final LayerNorm/RMSNorm and LM Head. Both act on each position
+        # independently, so keeping only the last position gives identical values for it.
         if self.is_last_stage:
+            if self.last_position_only and x.dim() >= 3 and x.shape[1] > 1:
+                x = x[:, -1:, :]
             if self.norm is not None:
                 x = self.norm(x)
             if self.lm_head is not None:
@@ -266,13 +275,27 @@ class AutoModelSlicer:
 
         # 2. If sharded, download ONLY the shards containing our assigned layers
         if weight_map:
+            config = AutoConfig.from_pretrained(model_name, cache_dir=models_cache_dir, trust_remote_code=trust_remote_code())
+            is_last = end_idx == total_layers - 1
+            # Tied output head (Qwen2.5 0.5B-3B, Gemma, ...): the checkpoint has no lm_head weight,
+            # the head *is* the token embedding. The last stage must then load the embedding too,
+            # or its lm_head keeps the random values from_config gave it.
+            tied_head = bool(getattr(config, "tie_word_embeddings", False)) or not any(
+                ("lm_head" in k or "embed_out" in k) for k in weight_map
+            )
+
+            def is_embedding(key: str) -> bool:
+                return "embed_tokens" in key or "wte" in key or "word_embeddings" in key
+
             def is_param_needed(key: str) -> bool:
                 for idx in range(start_idx, end_idx + 1):
                     if f".{idx}." in key or f"layers.{idx}." in key or f"h.{idx}." in key or f"block.{idx}." in key:
                         return True
-                if start_idx == 0 and ("embed_tokens" in key or "wte" in key or "word_embeddings" in key):
+                if start_idx == 0 and is_embedding(key):
                     return True
-                if end_idx == total_layers - 1 and ("norm" in key or "ln_f" in key or "final_layernorm" in key or "lm_head" in key or "embed_out" in key):
+                if is_last and ("norm" in key or "ln_f" in key or "final_layernorm" in key or "lm_head" in key or "embed_out" in key):
+                    return True
+                if is_last and tied_head and is_embedding(key):
                     return True
                 return False
 
@@ -291,7 +314,6 @@ class AutoModelSlicer:
                 downloaded_files.append(shard_path)
 
             # Initialize model architecture and load only needed tensors
-            config = AutoConfig.from_pretrained(model_name, cache_dir=models_cache_dir, trust_remote_code=trust_remote_code())
             model = AutoModelForCausalLM.from_config(config, trust_remote_code=trust_remote_code(), torch_dtype=dtype)
             
             # Load the downloaded shard weights
@@ -310,7 +332,22 @@ class AutoModelSlicer:
 
             # Load into model ignoring missing layers outside our slice
             model.load_state_dict(state_dict, strict=False)
-            logger.info(f"Loaded {len(state_dict)} tensors into selective slice [{start_idx}..{end_idx}].")
+            if is_last and tied_head:
+                model.tie_weights()
+            # Every parameter this slice uses must come from the checkpoint: a missing one would
+            # silently keep its random initial value and corrupt the output.
+            missing = [
+                k for k in model.state_dict()
+                if is_param_needed(k) and k not in state_dict
+                and not (tied_head and ("lm_head" in k or "embed_out" in k))
+            ]
+            if missing:
+                raise RuntimeError(
+                    f"Selective slice [{start_idx}..{end_idx}] of {model_name}: {len(missing)} required tensor(s) "
+                    f"not found in the downloaded shards, e.g. {missing[:3]}"
+                )
+            logger.info(f"Loaded {len(state_dict)} tensors into selective slice [{start_idx}..{end_idx}]"
+                        f"{' (output head tied to the token embedding)' if is_last and tied_head else ''}.")
             return cls.create_slice(model=model, start_idx=start_idx, end_idx=end_idx, total_layers=total_layers, device=device)
 
         # 3. Fallback for un-sharded models (e.g. 0.5B < 1GB)
