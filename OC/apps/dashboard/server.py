@@ -619,6 +619,7 @@ class EnrollRequest(BaseModel):
 
 class JoinClusterRequest(BaseModel):
     host_url: Optional[str] = None  # default: the host this worker currently follows
+    token: Optional[str] = None     # optional ORCHEST_DASHBOARD_TOKEN; saved to .env on success
     ca_fingerprint: Optional[str] = None
     ssl_verify: bool = True
 
@@ -648,24 +649,45 @@ def enroll_node(req: EnrollRequest):
         raise HTTPException(status_code=409 if "not the CA" in str(e) else 400, detail=str(e))
 
 
+def _normalize_host_url(raw_url: str) -> str:
+    url = raw_url.strip().rstrip("/")
+    if not url:
+        return ""
+    if not url.startswith(("http://", "https://")):
+        url = f"http://{url}"
+    from urllib.parse import urlparse
+    parsed = urlparse(url)
+    if parsed.scheme == "http" and parsed.port is None and parsed.hostname:
+        netloc = f"{parsed.hostname}:8000"
+        url = parsed._replace(netloc=netloc).geturl().rstrip("/")
+    return url
+
+
 @app.post("/api/cluster/join")
 def join_cluster(req: JoinClusterRequest):
     """Worker side: enroll with a host's CA, then reload the transport with the new certificate."""
-    host_url = (req.host_url or "").strip()
+    host_url = _normalize_host_url(req.host_url or "")
     if not host_url:
         target = get_remote_host_target()
         if not target:
             raise HTTPException(status_code=400, detail="No host to join: pass host_url or connect to a host first.")
         host_url = f"http://{target['host_ip']}:{target['port']}"
+    token = (req.token or "").strip() or None
     try:
         status = pki.enroll_with_host(
             host_url,
+            token=token,
             node_name=local_worker.profiler.node_id,
             ssl_verify=req.ssl_verify,
             expected_fingerprint=req.ca_fingerprint,
         )
     except pki.PKIError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    if token:
+        try:
+            save_env_tokens(dashboard_token=token)
+        except Exception:
+            pass
     try:
         local_worker.reload_credentials()
     except Exception as e:
@@ -688,10 +710,12 @@ def get_remote_connection_info(request: Request):
         "public_tunnel": pub_status,
         "token_configured": token is not None,
         "token_valid": token is not None and len(token) >= 16,
+        "dashboard_token": token or "",
         "active_tunnels": GLOBAL_TUNNEL_REGISTRY.connected_node_ids(),
         "ca_fingerprint": _safe_pki_status().get("ca_fingerprint_display"),
         "join_command": (
             f"python scripts/join_cluster.py --host-url http://{local_worker.profiler.get_ip_address()}:8000 "
+            f"--token {token or '<SET_ORCHEST_DASHBOARD_TOKEN>'} "
             f"--ca-fingerprint \"{_safe_pki_status().get('ca_fingerprint_display', '')}\""
         ),
         "colab_command": (

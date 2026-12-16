@@ -137,11 +137,13 @@ document.addEventListener('DOMContentLoaded', () => {
             const cardFleet = document.getElementById('card-fleet');
             const cardWorkerSelf = document.getElementById('card-worker-self-settings');
             const dashTokenBox = document.getElementById('dash-token-box');
+            const btnGenDash = document.getElementById('btn-generate-dash-token');
             const clusterNameBox = document.getElementById('host-cluster-name-box');
             const extProvCard = document.getElementById('card-external-providers');
             if (fleetOverview) fleetOverview.style.display = isHostMode ? 'flex' : 'none';
             if (cardFleet) cardFleet.style.display = isHostMode ? 'block' : 'none';
-            if (dashTokenBox) dashTokenBox.style.display = isHostMode ? 'block' : 'none';
+            if (dashTokenBox) dashTokenBox.style.display = 'block';
+            if (btnGenDash) btnGenDash.style.display = isHostMode ? 'inline-block' : 'none';
             if (clusterNameBox) clusterNameBox.style.display = isHostMode ? 'block' : 'none';
             if (extProvCard) extProvCard.style.display = isHostMode ? 'block' : 'none';
             if (cardWorkerSelf) cardWorkerSelf.style.display = isHostMode ? 'none' : 'block';
@@ -250,6 +252,32 @@ document.addEventListener('DOMContentLoaded', () => {
         inp.value = '';
     });
     document.getElementById('btn-clear-hf-token')?.addEventListener('click', () => postEnvTokenUpdate({ clear_hf: true }));
+    function generateRandomToken(length = 24) {
+        const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+        const arr = new Uint8Array(length);
+        if (window.crypto && window.crypto.getRandomValues) {
+            window.crypto.getRandomValues(arr);
+        } else {
+            for (let i = 0; i < length; i++) arr[i] = Math.floor(Math.random() * 256);
+        }
+        return Array.from(arr, b => alphabet[b % alphabet.length]).join('');
+    }
+
+    document.getElementById('btn-generate-dash-token')?.addEventListener('click', async () => {
+        const tok = generateRandomToken(24);
+        const inp = document.getElementById('input-dash-token');
+        if (inp) inp.value = tok;
+        await postEnvTokenUpdate({ dashboard_token: tok });
+        try { await navigator.clipboard.writeText(tok); } catch (_) {}
+        showToast({
+            type: 'success',
+            icon: '🎲',
+            title: 'Cluster Token Generated & Copied',
+            message: `Token: <code class="mono">${escapeHtml(tok)}</code><br>Paste this token on your Worker UI to join.`,
+            duration: 9000,
+        });
+    });
+
     document.getElementById('btn-save-dash-token')?.addEventListener('click', () => {
         const inp = document.getElementById('input-dash-token');
         if (!inp || !inp.value.trim()) return;
@@ -338,9 +366,84 @@ document.addEventListener('DOMContentLoaded', () => {
                     <div><strong>Host Address:</strong> ${escapeHtml(ch.host_ip || '127.0.0.1')}:${ch.dashboard_port || 8000}</div>
                     <div><strong>Link Type:</strong> ${ch.is_remote ? '🌐 Remote / Cross-Network' : '🏠 Local / Same Machine'}</div>
                 `;
+                const joinUrlInp = document.getElementById('worker-join-host-url');
+                if (joinUrlInp && !joinUrlInp.value && ch.is_remote && ch.host_ip) {
+                    joinUrlInp.value = `http://${ch.host_ip}:${ch.dashboard_port || 8000}`;
+                }
+            }
+            const pkiStatusEl = document.getElementById('worker-join-cluster-status');
+            const pkiSumEl = document.getElementById('worker-join-pki-summary');
+            const pkiInfo = d.pki || {};
+            if (pkiStatusEl) {
+                if (pkiInfo.role === 'member' && pkiInfo.ready) {
+                    pkiStatusEl.innerHTML = `<span style="color:#34d399; font-weight:600;">🔐 Joined (${escapeHtml(pkiInfo.host_url || 'Cluster Member')})</span>`;
+                } else {
+                    pkiStatusEl.innerHTML = `<span style="color:#fbbf24;">⚠️ Not joined (Own CA)</span>`;
+                }
+            }
+            if (pkiSumEl) {
+                pkiSumEl.innerText = pkiInfo.ca_fingerprint_display
+                    ? `Current CA: ${pkiInfo.ca_fingerprint_display}`
+                    : '';
             }
         } catch (e) {}
     }
+
+    async function performClusterJoin({ hostUrl = '', token = '', fingerprint = '' } = {}) {
+        const payload = {};
+        if (hostUrl.trim()) payload.host_url = hostUrl.trim();
+        if (token.trim()) payload.token = token.trim();
+        if (fingerprint.trim()) payload.ca_fingerprint = fingerprint.trim();
+        const res = await fetch('/api/cluster/join', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            const err = new Error(data.detail || `HTTP ${res.status}`);
+            err.status = res.status;
+            throw err;
+        }
+        return data;
+    }
+
+    document.getElementById('btn-worker-manage-join-cluster')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const hostUrl = document.getElementById('worker-join-host-url')?.value || '';
+        const token = document.getElementById('worker-join-token')?.value || '';
+        const fingerprint = document.getElementById('worker-join-fingerprint')?.value || '';
+        btn.disabled = true;
+        const prevText = btn.innerText;
+        btn.innerText = '⏳ Joining...';
+        try {
+            const data = await performClusterJoin({ hostUrl, token, fingerprint });
+            const fp = (data.pki && data.pki.ca_fingerprint_display) || '';
+            showToast({
+                type: 'success',
+                icon: '🔐',
+                title: 'Joined Host Cluster',
+                message: `Host CA Fingerprint: <strong>${escapeHtml(fp)}</strong>`,
+                duration: 10000,
+            });
+            const tokInp = document.getElementById('worker-join-token');
+            if (tokInp) tokInp.value = '';
+            loadEnvTokensStatus();
+            refreshWorkerSelfSettings();
+            fetchWorkerMetrics();
+        } catch (err) {
+            showToast({
+                type: 'warn',
+                icon: '⚠️',
+                title: 'Join Failed',
+                message: escapeHtml(String(err.message || err)),
+                duration: 9000,
+            });
+        } finally {
+            btn.disabled = false;
+            btn.innerText = prevText;
+        }
+    });
 
     document.getElementById('btn-save-worker-self-alias')?.addEventListener('click', async () => {
         const inp = document.getElementById('worker-self-alias-input');
@@ -1308,18 +1411,75 @@ document.addEventListener('DOMContentLoaded', () => {
     let isGenerating = false;
     let lastRenderedChatJson = '';
 
+    function openWorkerJoinModal(prefillError = '') {
+        const modal = document.getElementById('modal-worker-join-cluster');
+        if (!modal) return;
+        const ch = (window.__lastWorkerMetrics && window.__lastWorkerMetrics.connected_host) || {};
+        const urlInp = document.getElementById('modal-join-host-url');
+        const tokInp = document.getElementById('modal-join-token');
+        const errBox = document.getElementById('modal-join-error');
+        if (urlInp && ch.is_remote && ch.host_ip) {
+            urlInp.value = `http://${ch.host_ip}:${ch.dashboard_port || 8000}`;
+        }
+        if (tokInp) tokInp.value = '';
+        if (errBox) {
+            errBox.style.display = prefillError ? 'block' : 'none';
+            errBox.innerText = prefillError;
+        }
+        modal.style.display = 'flex';
+        if (tokInp) tokInp.focus();
+    }
+
+    document.getElementById('btn-close-join-modal')?.addEventListener('click', () => {
+        const m = document.getElementById('modal-worker-join-cluster');
+        if (m) m.style.display = 'none';
+    });
+    document.getElementById('btn-cancel-join-modal')?.addEventListener('click', () => {
+        const m = document.getElementById('modal-worker-join-cluster');
+        if (m) m.style.display = 'none';
+    });
+    document.getElementById('btn-submit-join-modal')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const hostUrl = document.getElementById('modal-join-host-url')?.value || '';
+        const token = document.getElementById('modal-join-token')?.value || '';
+        const fingerprint = document.getElementById('modal-join-fingerprint')?.value || '';
+        const errBox = document.getElementById('modal-join-error');
+        btn.disabled = true;
+        const prev = btn.innerText;
+        btn.innerText = '⏳ Joining...';
+        try {
+            const data = await performClusterJoin({ hostUrl, token, fingerprint });
+            const fp = (data.pki && data.pki.ca_fingerprint_display) || '';
+            const m = document.getElementById('modal-worker-join-cluster');
+            if (m) m.style.display = 'none';
+            const topBtn = document.getElementById('btn-worker-join-cluster');
+            if (topBtn) topBtn.style.display = 'none';
+            showToast({
+                type: 'success',
+                icon: '🔐',
+                title: 'Đã vào cụm của Host',
+                message: `Fingerprint CA của Host: <strong>${escapeHtml(fp)}</strong>`,
+                duration: 12000
+            });
+            loadEnvTokensStatus();
+            fetchWorkerMetrics();
+        } catch (err) {
+            if (errBox) {
+                errBox.style.display = 'block';
+                errBox.innerText = String(err.message || err);
+            }
+        } finally {
+            btn.disabled = false;
+            btn.innerText = prev;
+        }
+    });
+
     // Worker joins the connected Host's cluster: the Host signs this machine's certificate
     document.getElementById('btn-worker-join-cluster')?.addEventListener('click', async (e) => {
         const btn = e.currentTarget;
         btn.disabled = true;
         try {
-            const res = await fetch('/api/cluster/join', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({})
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+            const data = await performClusterJoin({});
             const fp = (data.pki && data.pki.ca_fingerprint_display) || '';
             showToast({
                 type: 'success',
@@ -1330,13 +1490,8 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             btn.style.display = 'none';
         } catch (err) {
-            showToast({
-                type: 'warn',
-                icon: '⚠️',
-                title: 'Không vào được cụm',
-                message: escapeHtml(String(err.message || err)),
-                duration: 9000
-            });
+            const msg = String(err.message || err);
+            openWorkerJoinModal(msg);
         } finally {
             btn.disabled = false;
         }
@@ -2177,6 +2332,17 @@ document.addEventListener('DOMContentLoaded', () => {
             if (caFp) caFp.innerText = info.ca_fingerprint || 'unavailable';
             document.getElementById('remote-token-status').innerText = info.token_valid ? '✅ Configured (Valid)' : '⚠️ Auto-generated on Tunnel Start';
             document.getElementById('remote-tunnel-count').innerText = (info.active_tunnels || []).length;
+            const joinTokStatus = document.getElementById('remote-join-token-status');
+            const btnRemoteCopyTok = document.getElementById('btn-remote-copy-token');
+            window.__lastRemoteDashboardToken = info.dashboard_token || '';
+            if (joinTokStatus) {
+                joinTokStatus.innerHTML = info.token_valid
+                    ? '<span style="color:#34d399;">✅ Ready (copy token to Worker UI)</span>'
+                    : '<span style="color:#fbbf24;">⚠️ Not set (required for Worker UI join)</span>';
+            }
+            if (btnRemoteCopyTok) {
+                btnRemoteCopyTok.style.display = info.token_valid ? 'inline-block' : 'none';
+            }
 
             const pt = info.public_tunnel || {};
             const urlBox = document.getElementById('public-tunnel-url-box');
@@ -2227,6 +2393,46 @@ document.addEventListener('DOMContentLoaded', () => {
             await refreshRemoteModalInfo();
         });
     }
+    document.getElementById('btn-remote-generate-token')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const tok = generateRandomToken(24);
+        btn.disabled = true;
+        try {
+            const res = await fetch('/api/system/env_tokens', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ dashboard_token: tok }),
+            });
+            if (res.ok) {
+                try { await navigator.clipboard.writeText(tok); } catch (_) {}
+                await refreshRemoteModalInfo();
+                loadEnvTokensStatus();
+                showToast({
+                    type: 'success',
+                    icon: '🎲',
+                    title: 'Cluster Token Generated & Copied',
+                    message: `Token: <code class="mono">${escapeHtml(tok)}</code>`,
+                    duration: 9000,
+                });
+            }
+        } finally {
+            btn.disabled = false;
+        }
+    });
+
+    document.getElementById('btn-remote-copy-token')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const tok = window.__lastRemoteDashboardToken || '';
+        if (!tok) return;
+        try {
+            await navigator.clipboard.writeText(tok);
+            btn.innerText = '✅ Copied!';
+        } catch (_) {
+            btn.innerText = '⚠️ Copy failed';
+        }
+        setTimeout(() => { btn.innerText = '📋 Copy Token'; }, 1500);
+    });
+
     document.getElementById('btn-copy-join-cmd')?.addEventListener('click', async (e) => {
         const btn = e.currentTarget;
         try {

@@ -814,6 +814,7 @@
                         </div>
                         <div style="display: flex; gap: 8px;">
                             <input type="password" id="input-dash-token" placeholder="Minimum 16 characters..." style="flex: 1; padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: #fff; font-size: 0.85rem;">
+                            <button class="btn btn-secondary" id="btn-generate-dash-token" style="padding: 6px 10px; font-size: 0.82rem;" title="Generate random 24-char token and save">🎲 Generate</button>
                             <button class="btn btn-primary" id="btn-save-dash-token" style="padding: 6px 12px; font-size: 0.82rem;">Save</button>
                             <button class="btn btn-secondary" id="btn-clear-dash-token" style="padding: 6px 10px; font-size: 0.82rem;" title="Remove token">✕</button>
                         </div>
@@ -848,6 +849,33 @@
                             <div id="worker-self-status-label" style="font-size: 0.82rem; color: var(--text-muted); margin-top: 2px;">Checking...</div>
                         </div>
                         <button class="btn btn-primary" id="btn-toggle-worker-self-status" style="padding: 8px 16px; font-size: 0.84rem;">Toggle Online/Offline</button>
+                    </div>
+                </div>
+                <div id="worker-join-cluster-box" style="margin-top: 14px; padding: 14px; border-radius: 10px; background: rgba(168,85,247,0.08); border: 1px solid rgba(168,85,247,0.28);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; flex-wrap: wrap;">
+                        <div>
+                            <div style="font-weight: 600; font-size: 0.9rem; color: #c084fc;">🔐 Join Host Cluster (mTLS)</div>
+                            <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">Enter the Host IP/URL and the Host's <code>ORCHEST_DASHBOARD_TOKEN</code> to enroll this worker without CLI</div>
+                        </div>
+                        <span id="worker-join-cluster-status" style="font-size: 0.78rem; color: var(--text-muted);"></span>
+                    </div>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 10px;">
+                        <div>
+                            <label for="worker-join-host-url" style="display: block; font-size: 0.78rem; color: var(--text-muted); margin-bottom: 4px;">Host IP / URL</label>
+                            <input type="text" id="worker-join-host-url" placeholder="e.g. 192.168.2.165 or http://192.168.2.165:8000" style="width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: #fff; font-size: 0.84rem;">
+                        </div>
+                        <div>
+                            <label for="worker-join-token" style="display: block; font-size: 0.78rem; color: var(--text-muted); margin-bottom: 4px;">Host Token (<code>ORCHEST_DASHBOARD_TOKEN</code>)</label>
+                            <input type="password" id="worker-join-token" placeholder="Paste Host token (min 16 chars)..." style="width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: #fff; font-size: 0.84rem;">
+                        </div>
+                        <div>
+                            <label for="worker-join-fingerprint" style="display: block; font-size: 0.78rem; color: var(--text-muted); margin-bottom: 4px;">Host CA Fingerprint (optional)</label>
+                            <input type="text" id="worker-join-fingerprint" placeholder="Optional CA fingerprint check..." style="width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: #fff; font-size: 0.84rem;">
+                        </div>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                        <button class="btn btn-primary" id="btn-worker-manage-join-cluster" style="padding: 8px 16px; font-size: 0.84rem; background: linear-gradient(135deg, #9333ea, #6366f1); border: none;">🔐 Join Host Cluster</button>
+                        <span id="worker-join-pki-summary" style="font-size: 0.8rem; color: var(--text-muted);"></span>
                     </div>
                 </div>
                 <div id="worker-self-specs-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 14px;">
@@ -997,10 +1025,52 @@
                         Run once on each LAN or VM worker (same <code>ORCHEST_DASHBOARD_TOKEN</code>). The worker keeps its private key and receives a certificate signed by this Host. Check that the worker prints the same fingerprint:
                     </p>
                     <div style="margin-bottom: 8px; font-size: 0.85rem;">Host CA fingerprint: <strong id="remote-ca-fingerprint" style="font-family: monospace;">…</strong></div>
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; padding: 8px 10px; border-radius: 6px; background: rgba(0,0,0,0.28); border: 1px solid rgba(168,85,247,0.25);">
+                        <div style="font-size: 0.82rem; color: var(--text-muted);">Cluster Token: <strong id="remote-join-token-status">Checking...</strong></div>
+                        <div style="display: flex; gap: 6px;">
+                            <button class="btn btn-primary" id="btn-remote-generate-token" style="padding: 4px 10px; font-size: 0.78rem; background: #9333ea; border: none;">🎲 Generate Token</button>
+                            <button class="btn btn-secondary" id="btn-remote-copy-token" style="padding: 4px 10px; font-size: 0.78rem; display: none;">📋 Copy Token</button>
+                        </div>
+                    </div>
                     <pre id="remote-join-cmd" style="margin: 0 0 8px 0; padding: 10px; border-radius: 6px; background: rgba(0,0,0,0.4); color: #e9d5ff; font-size: 0.8rem; overflow-x: auto; white-space: pre-wrap;">Loading...</pre>
                     <div style="display: flex; justify-content: flex-end;">
                         <button class="btn btn-secondary" id="btn-copy-join-cmd" style="padding: 4px 10px; font-size: 0.78rem;">📋 Copy Command</button>
                     </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: WORKER JOIN CLUSTER (enter Host token via UI) -->
+    <div class="modal-backdrop" id="modal-worker-join-cluster" style="display: none;">
+        <div class="modal-dialog glass-panel" style="max-width: 480px;">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <span class="modal-icon">🔐</span>
+                    <div>
+                        <h3>Join Host Cluster</h3>
+                        <span class="modal-subtitle">Authenticate with the Host's <code>ORCHEST_DASHBOARD_TOKEN</code> to receive an mTLS certificate</span>
+                    </div>
+                </div>
+                <button class="btn-close-modal" id="btn-close-join-modal">✕</button>
+            </div>
+            <div class="modal-body" style="display: flex; flex-direction: column; gap: 12px;">
+                <div>
+                    <label for="modal-join-host-url" style="display: block; font-size: 0.82rem; color: var(--text-muted); margin-bottom: 4px;">Host URL</label>
+                    <input type="text" id="modal-join-host-url" placeholder="http://192.168.2.165:8000" style="width: 100%; box-sizing: border-box; padding: 9px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: #fff;">
+                </div>
+                <div>
+                    <label for="modal-join-token" style="display: block; font-size: 0.82rem; color: var(--text-muted); margin-bottom: 4px;">Host Token (<code>ORCHEST_DASHBOARD_TOKEN</code>, min 16 chars)</label>
+                    <input type="password" id="modal-join-token" placeholder="Paste token from Host Remote Connect / Manage Fleet..." style="width: 100%; box-sizing: border-box; padding: 9px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: #fff;">
+                </div>
+                <div>
+                    <label for="modal-join-fingerprint" style="display: block; font-size: 0.82rem; color: var(--text-muted); margin-bottom: 4px;">Host CA Fingerprint (optional)</label>
+                    <input type="text" id="modal-join-fingerprint" placeholder="Optional CA fingerprint..." style="width: 100%; box-sizing: border-box; padding: 9px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(0,0,0,0.3); color: #fff;">
+                </div>
+                <div id="modal-join-error" style="display: none; font-size: 0.82rem; color: #fca5a5; background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.3); padding: 8px 10px; border-radius: 6px;"></div>
+                <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px;">
+                    <button class="btn btn-secondary" id="btn-cancel-join-modal">Cancel</button>
+                    <button class="btn btn-primary" id="btn-submit-join-modal" style="background: linear-gradient(135deg, #9333ea, #6366f1); border: none;">🔐 Join Cluster</button>
                 </div>
             </div>
         </div>
