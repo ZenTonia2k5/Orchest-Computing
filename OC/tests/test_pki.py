@@ -251,3 +251,35 @@ def test_join_endpoint_without_host_is_a_clear_error(server_mod, monkeypatch):
     client = TestClient(server_mod.app, client=("127.0.0.1", 50000))
     r = client.post("/api/cluster/join", json={})
     assert r.status_code == 400 and "No host" in r.json()["detail"]
+
+
+def test_join_endpoint_normalizes_url_and_saves_token(server_mod, monkeypatch):
+    calls = {}
+    saved = {}
+
+    def fake_enroll(host_url, **kw):
+        calls["url"] = host_url
+        calls["token"] = kw.get("token")
+        return {"role": "member", "ca_fingerprint_display": "BBBB"}
+
+    monkeypatch.setattr(server_mod.pki, "enroll_with_host", fake_enroll)
+    monkeypatch.setattr(server_mod.local_worker, "reload_credentials", lambda: None)
+    monkeypatch.setattr(server_mod, "save_env_tokens", lambda **kw: saved.update(kw))
+
+    client = TestClient(server_mod.app, client=("127.0.0.1", 50000))
+    r = client.post("/api/cluster/join", json={"host_url": "192.168.2.165", "token": "my_secret_cluster_token_123"})
+    assert r.status_code == 200, r.text
+    assert calls["url"] == "http://192.168.2.165:8000"
+    assert calls["token"] == "my_secret_cluster_token_123"
+    assert saved.get("dashboard_token") == "my_secret_cluster_token_123"
+
+
+def test_remote_info_includes_token_for_ui_copy(server_mod, monkeypatch):
+    monkeypatch.setenv("ORCHEST_DASHBOARD_TOKEN", "host_token_1234567890")
+    client = TestClient(server_mod.app, client=("127.0.0.1", 50000))
+    r = client.get("/api/cluster/remote_info")
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["token_valid"] is True
+    assert data["dashboard_token"] == "host_token_1234567890"
+    assert "host_token_1234567890" in data["join_command"]
