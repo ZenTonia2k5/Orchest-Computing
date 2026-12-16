@@ -54,10 +54,14 @@ def get_current_version(version_file: str = VERSION_FILE) -> str:
         return "0.0.0"
 
 
-def parse_semver(version_str: str) -> Tuple[int, int, int, int, str]:
+VERSION_NUMERIC_PARTS = 4  # releases use up to four numbers, e.g. 1.0.4.2
+
+
+def parse_semver(version_str: str) -> Tuple[int, int, int, int, int, str]:
     """
-    Parses semver so pre-releases (e.g. 1.0.1-test.1) sort before final 1.0.1,
-    and 1.0.1-test.2 sorts after 1.0.1-test.1.
+    Parses versions of up to four numbers (1.0.4 and 1.0.4.2 alike) so that 1.0.4.2 sorts after
+    1.0.4.1 and 1.0.4; a missing number counts as 0, so 1.0.4 == 1.0.4.0. Pre-releases
+    (e.g. 1.0.1-test.1) sort before final 1.0.1, and 1.0.1-test.2 sorts after 1.0.1-test.1.
     """
     raw = version_str.strip().lstrip("v").split("+", 1)[0]
     if "-" in raw:
@@ -68,12 +72,12 @@ def parse_semver(version_str: str) -> Tuple[int, int, int, int, str]:
         is_final = 1
     parts = core.split(".")
     nums = []
-    for i in range(3):
+    for i in range(VERSION_NUMERIC_PARTS):
         try:
             nums.append(int(parts[i]) if i < len(parts) else 0)
         except ValueError:
             nums.append(0)
-    return (nums[0], nums[1], nums[2], is_final, pre)
+    return (nums[0], nums[1], nums[2], nums[3], is_final, pre)
 
 
 def is_newer_version(remote_version: str, local_version: str) -> bool:

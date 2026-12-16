@@ -294,3 +294,11 @@ def test_cross_channel_switch_test_to_stable_allowed(tmp_path, release_http_serv
     assert res["updated"] is True
     assert (app_dir / "VERSION").read_text(encoding="utf-8").strip() == "1.0.2"
 
+def test_four_part_versions_are_ordered():
+    # Releases use four numbers (1.0.4.1, 1.0.4.2): the fourth must count, or OTA never offers them.
+    assert updater.is_newer_version("1.0.4.2", "1.0.4.1") is True
+    assert updater.is_newer_version("1.0.4.1", "1.0.4") is True
+    assert updater.is_newer_version("1.0.5", "1.0.4.9") is True
+    assert updater.is_newer_version("1.0.4.1", "1.0.4.2") is False
+    assert updater.is_newer_version("1.0.4", "1.0.4.0") is False
+    assert updater.is_newer_version("1.0.4.2", "1.0.4.2-test.1") is True
