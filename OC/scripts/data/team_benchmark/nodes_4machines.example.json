@@ -1,0 +1,51 @@
+{
+  "_comment": "Example with four machines (REPLACE every value). Order of 'nodes' = discovery order used by the fixed-order baseline. A link 'a->b' overrides 'default'.",
+  "nodes": {
+    "host_rtx4060": {
+      "device_type": "cuda",
+      "free_mb": 7000,
+      "tflops": 20.0,
+      "ram_mb": 32768,
+      "local": true,
+      "device": "cuda:0"
+    },
+    "worker_m1": {
+      "device_type": "mps",
+      "free_mb": 4500,
+      "tflops": 2.6,
+      "ram_mb": 8192,
+      "host": "192.168.1.20",
+      "port": 5555
+    },
+    "worker_gtx1650": {
+      "device_type": "cuda",
+      "free_mb": 3500,
+      "tflops": 3.0,
+      "ram_mb": 16384,
+      "host": "192.168.1.21",
+      "port": 5555
+    },
+    "worker_cpu": {
+      "device_type": "cpu",
+      "free_mb": 12000,
+      "tflops": 0.4,
+      "ram_mb": 16384,
+      "host": "192.168.1.22",
+      "port": 5555
+    }
+  },
+  "links": {
+    "default": {
+      "rtt_ms": 3.0,
+      "bw_mbps": 300.0
+    },
+    "host_rtx4060->worker_m1": {
+      "rtt_ms": 6.0,
+      "bw_mbps": 150.0
+    }
+  },
+  "prompt_len": 512,
+  "max_seq_len": 1024,
+  "concurrency": 1,
+  "alpha": 0.9
+}

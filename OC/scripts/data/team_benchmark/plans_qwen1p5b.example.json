@@ -1,0 +1,96 @@
+{
+  "_comment": "Template for the team cluster (host = RTX 4060 laptop, worker = MacBook M1). REPLACE host/port of the worker. Run predict_hardware_plans.py --suggest first and copy the layer split it prints into the 'orchest' plan. Exactly one plan has is_orchest_choice=true. Layers are inclusive; Qwen2.5-1.5B has 28 decoder layers (0..27).",
+  "model": "Qwen/Qwen2.5-1.5B-Instruct",
+  "dtype": "float16",
+  "total_layers": 28,
+  "plans": [
+    {
+      "name": "orchest",
+      "is_orchest_choice": true,
+      "stages": [
+        {
+          "layers": [
+            0,
+            27
+          ],
+          "location": "local",
+          "device": "cuda:0",
+          "node_id": "host_rtx4060"
+        }
+      ],
+      "notes": "with the example node numbers the subset DP keeps the whole 1.5B model on the host; replace by what --suggest prints for your machines"
+    },
+    {
+      "name": "equal_layers",
+      "stages": [
+        {
+          "layers": [
+            0,
+            13
+          ],
+          "location": "local",
+          "device": "cuda:0",
+          "node_id": "host_rtx4060"
+        },
+        {
+          "layers": [
+            14,
+            27
+          ],
+          "location": "remote",
+          "host": "192.168.1.20",
+          "port": 5555,
+          "node_id": "worker_m1"
+        }
+      ]
+    },
+    {
+      "name": "worker_first",
+      "stages": [
+        {
+          "layers": [
+            0,
+            13
+          ],
+          "location": "remote",
+          "host": "192.168.1.20",
+          "port": 5555,
+          "node_id": "worker_m1"
+        },
+        {
+          "layers": [
+            14,
+            27
+          ],
+          "location": "local",
+          "device": "cuda:0",
+          "node_id": "host_rtx4060"
+        }
+      ]
+    },
+    {
+      "name": "worker_heavy",
+      "stages": [
+        {
+          "layers": [
+            0,
+            7
+          ],
+          "location": "local",
+          "device": "cuda:0",
+          "node_id": "host_rtx4060"
+        },
+        {
+          "layers": [
+            8,
+            27
+          ],
+          "location": "remote",
+          "host": "192.168.1.20",
+          "port": 5555,
+          "node_id": "worker_m1"
+        }
+      ]
+    }
+  ]
+}

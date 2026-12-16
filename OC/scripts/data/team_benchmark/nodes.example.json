@@ -1,0 +1,31 @@
+{
+  "_comment": "REPLACE every value with what the dashboard Fleet page shows for your machines (free accelerator memory after the OS/apps, measured TFLOPs from the hardware benchmark) and with the RTT/bandwidth you measure between host and worker (ping, iperf3). These numbers drive the predictions that the hardware measurements are compared with. For --generate, mark the machine that runs the measurement with \"local\": true and \"device\", and give every worker \"host\" (its IP) and \"port\".",
+  "nodes": {
+    "host_rtx4060": {
+      "device_type": "cuda",
+      "free_mb": 7000,
+      "tflops": 20.0,
+      "ram_mb": 32768,
+      "local": true,
+      "device": "cuda:0"
+    },
+    "worker_m1": {
+      "device_type": "mps",
+      "free_mb": 4500,
+      "tflops": 2.6,
+      "ram_mb": 8192,
+      "host": "192.168.1.20",
+      "port": 5555
+    }
+  },
+  "links": {
+    "default": {
+      "rtt_ms": 3.0,
+      "bw_mbps": 300.0
+    }
+  },
+  "prompt_len": 512,
+  "max_seq_len": 1024,
+  "concurrency": 1,
+  "alpha": 0.9
+}
